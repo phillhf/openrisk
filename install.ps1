@@ -300,7 +300,7 @@ $venvPython = Join-Path $InstallDir '.venv\Scripts\python.exe'
 if (-not (Test-Path $venvPython)) {
     Invoke-Native 'Anlegen der Python-Umgebung' $python.Exe ($python.Args + @('-m', 'venv', (Join-Path $InstallDir '.venv')))
 }
-Invoke-Native 'Installation der Abhängigkeiten' $venvPython @('-m', 'pip', 'install', '--disable-pip-version-check',
+Invoke-Native 'Installation der Abhängigkeiten' $venvPython @('-m', 'pip', 'install', '--upgrade', '--disable-pip-version-check',
     '--quiet', '-r', (Join-Path $InstallDir 'requirements.txt'))
 
 # ------------------------------------------------------------- Konfiguration

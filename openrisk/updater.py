@@ -102,7 +102,7 @@ def _restore(root: Path, backup: Path, before: list[str]) -> None:
 
 
 def _pip(root: Path) -> None:
-    result = subprocess.run([sys.executable, "-m", "pip", "install", "--disable-pip-version-check", "--quiet",
+    result = subprocess.run([sys.executable, "-m", "pip", "install", "--upgrade", "--disable-pip-version-check", "--quiet",
                              "-r", str(root / "requirements.txt")], capture_output=True, text=True, timeout=900)
     if result.returncode != 0:
         detail = (result.stderr or result.stdout).strip().splitlines()[-1:] or ["unbekannter Fehler"]

@@ -146,7 +146,7 @@ step "Python-Umgebung und Abhängigkeiten"
 [ -d "$DIR/.venv" ] || "$PY" -m venv "$DIR/.venv"
 VENV_PY="$DIR/.venv/bin/python"
 [ -x "$VENV_PY" ] || VENV_PY="$DIR/.venv/Scripts/python.exe"   # Git Bash unter Windows
-"$VENV_PY" -m pip install --disable-pip-version-check --quiet -r "$DIR/requirements.txt"
+"$VENV_PY" -m pip install --upgrade --disable-pip-version-check --quiet -r "$DIR/requirements.txt"
 
 # ------------------------------------------------------------- Konfiguration
 step "Konfiguration"
