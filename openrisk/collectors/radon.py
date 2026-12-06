@@ -11,6 +11,8 @@ Ampel für Wohnräume: grün unter 100 Bq/m³ (Referenzwert der WHO), gelb bis 3
 """
 from __future__ import annotations
 
+import httpx
+
 import json
 
 from ..geo import _in_polygon, simplify
@@ -102,8 +104,13 @@ def collect(ctx) -> int:
     homes = _layer(ctx.http, "radon_wohnraeume", "AGS,GEN,AM",
                    lambda p: {"name": p.get("GEN"), "ags": p.get("AGS"),
                              **({"bq": p["AM"]} if p.get("AM") is not None else {})})
-    areas = _layer(ctx.http, "radonvorsorgegebiete", "gid,NAME,name_description",
-                   lambda p: {"name": p.get("name_description"), "short": (p.get("NAME") or "").strip()})
+    try:
+        areas = _layer(ctx.http, "radonvorsorgegebiete", "gid,NAME,name_description",
+                       lambda p: {"name": p.get("name_description"), "short": (p.get("NAME") or "").strip()})
+    except httpx.HTTPStatusError as e:  # Ebene vom BfS umbenannt/entfernt: Radonkarte geht trotzdem
+        if e.response.status_code != 400:
+            raise
+        areas = []
     _mark_precaution_areas(homes, areas)
     geo = ctx.data_dir / "geo"
     geo.mkdir(parents=True, exist_ok=True)

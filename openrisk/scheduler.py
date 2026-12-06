@@ -42,7 +42,7 @@ def run_once(name: str, cfg: dict, geo: Geo, db_path: Path) -> tuple[bool, str]:
                 break
             except Exception as e:
                 con.rollback()
-                if attempt == 2 or not ("ConnectError" in repr(e) or "ConnectTimeout" in repr(e) or isinstance(e, (httpx.ConnectError, httpx.ConnectTimeout))):
+                if attempt == 2 or not ("ConnectError" in repr(e) or "ConnectTimeout" in repr(e) or "ReadTimeout" in repr(e) or isinstance(e, (httpx.ConnectError, httpx.ConnectTimeout))):
                     raise
                 time.sleep(4)
         con.commit()

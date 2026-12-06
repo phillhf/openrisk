@@ -26,7 +26,7 @@ def _point(geometry: dict) -> tuple[float, float] | None:
 
 
 def collect(ctx) -> int:
-    r = ctx.http.get(URL, params={"status": "open", "days": 30})
+    r = ctx.http.get(URL, params={"status": "open", "days": 30}, timeout=90)
     r.raise_for_status()
     events = []
     for ev in r.json()["events"]:
