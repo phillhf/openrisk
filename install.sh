@@ -1,22 +1,20 @@
 #!/usr/bin/env bash
 # OpenRisk unter Linux / Raspberry Pi OS installieren.
 #
-#   ./install.sh                                   # fragt Ort, Port und Kartendetail ab
+#   ./install.sh                                   # fragt Ort und Port ab
 #   ./install.sh --dir ~/openrisk --port 8642 --map-zoom 7 --service --yes
 #
 # Optionen:
 #   --dir DIR        Installationsort (Standard: ~/openrisk)
 #   --port N         Port der Weboberfläche (Standard: 8642)
-#   --map-zoom N     Kartendetail 5..15, 0 = keine Karte laden
-#   --no-pipelines   Öl-Pipelines nicht laden (dauert 10-20 Minuten)
-#   --no-bases       Militärbasen nicht laden (dauert 10-20 Minuten)
+#   --map-zoom N     Karte gleich laden (5..15); Standard: 0, Auswahl im Assistenten beim ersten Start
 #   --service        als systemd-Dienst einrichten (startet beim Hochfahren, braucht sudo)
 #   --lan            im lokalen Netz erreichbar machen (kein Passwortschutz; nur bei neuer config.toml)
 #   --yes            keine Rückfragen, Standardwerte verwenden
 set -euo pipefail
 
 SOURCE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-DIR="" PORT="" MAP_ZOOM="" PIPELINES=ask BASES=ask SERVICE=ask LAN=no YES=no
+DIR="" PORT="" MAP_ZOOM="" PIPELINES=no BASES=no SERVICE=ask LAN=no YES=no
 MAP_ZOOM_LIMIT=15
 
 while [ $# -gt 0 ]; do
@@ -24,8 +22,8 @@ while [ $# -gt 0 ]; do
     --dir) DIR="$2"; shift 2 ;;
     --port) PORT="$2"; shift 2 ;;
     --map-zoom) MAP_ZOOM="$2"; shift 2 ;;
-    --no-pipelines) PIPELINES=no; shift ;;
-    --no-bases) BASES=no; shift ;;
+    --pipelines) PIPELINES=yes; shift ;;
+    --bases) BASES=yes; shift ;;
     --service) SERVICE=yes; shift ;;
     --lan) LAN=yes; shift ;;
     --yes) YES=yes; shift ;;
@@ -101,12 +99,8 @@ if [ -z "$MAP_ZOOM" ]; then
     echo "Vorhandene Offline-Karte wird übernommen (Detailstufe später unter Einstellungen änderbar)."
     MAP_ZOOM=0
   else
-    echo
-    echo "Offline-Karte, ganze Welt - Größe je Detailstufe:"
-    echo "   5 = 15 MB    6 = 45 MB    7 = 190 MB   8 = 560 MB"
-    echo "   9 = 1,6 GB  10 = 3,8 GB  11 = 8 GB    12 = 18 GB   15 = 138 GB (alles)"
-    echo "   0 = keine Karte  (einzelne Länder in voller Detailstufe später unter Einstellungen)"
-    MAP_ZOOM="$(ask "Detailstufe" 7)"
+    echo "Karte und weitere Daten wählst du beim ersten Start im Einrichtungsassistenten der Oberfläche."
+    MAP_ZOOM=0
   fi
 fi
 [[ "$MAP_ZOOM" =~ ^[0-9]+$ ]] && [ "$MAP_ZOOM" -le "$MAP_ZOOM_LIMIT" ] ||

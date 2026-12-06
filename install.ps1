@@ -234,23 +234,20 @@ if ($MapZoom -lt 0) {
         Write-Host 'Vorhandene Offline-Karte wird übernommen (Detailstufe später unter Einstellungen änderbar).'
         $MapZoom = 0
     } else {
-        Write-Host "`nOffline-Karte, ganze Welt - Größe je Detailstufe:"
-        Write-Host '   5 = 15 MB    6 = 45 MB    7 = 190 MB   8 = 560 MB'
-        Write-Host '   9 = 1,6 GB  10 = 3,8 GB  11 = 8 GB    12 = 18 GB   15 = 138 GB (alles)'
-        Write-Host '   0 = keine Karte  (einzelne Länder in voller Detailstufe später unter Einstellungen)'
-        $MapZoom = Ask-Int 'Detailstufe' 7
+        Write-Host 'Karte und weitere Daten wählst du beim ersten Start im Einrichtungsassistenten der Oberfläche.'
+        $MapZoom = 0
     }
 }
 if ($MapZoom -gt $MapZoomLimit) {
     throw "Detailstufe $MapZoom gibt es nicht (höchstens $MapZoomLimit)."
 }
 
-$wantPipelines = -not $NoPipelines
+$wantPipelines = $false
 $havePipelines = (Test-Path (Join-Path $Source 'data\geo\pipelines.geojson')) -or (Test-Path (Join-Path $InstallDir 'data\geo\pipelines.geojson'))
 if ($wantPipelines -and -not $havePipelines) {
     $wantPipelines = Ask-YesNo 'Öl-Pipelines jetzt laden (dauert 10-20 Minuten)?' $true
 }
-$wantBases = -not $NoBases
+$wantBases = $false
 $haveBases = (Test-Path (Join-Path $Source 'data\geo\bases.geojson')) -or (Test-Path (Join-Path $InstallDir 'data\geo\bases.geojson'))
 if ($wantBases -and -not $haveBases) {
     $wantBases = Ask-YesNo 'Militärbasen jetzt laden (dauert 10-20 Minuten)?' $true
