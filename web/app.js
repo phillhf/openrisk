@@ -19,7 +19,7 @@ const LAYERS = {
   clouds: { label: 'Wolken (Satellit)', color: '#e2e8f0', ids: [] },
   wind: { label: 'Windströmung', color: '#a7f3d0', ids: [] },
   stations: { label: 'Wetterstationen (DWD)', color: '#8bd3ff', ids: ['stations-dot', 'stations-temp'] },
-  radiation: { label: 'Strahlung (Europa)', color: '#4cc38a', ids: ['radiation-dot', 'radiation-value'] },
+  radiation: { label: 'Strahlung (Deutschland, Belgien)', color: '#4cc38a', ids: ['radiation-dot', 'radiation-value'] },
   aircraft: { label: 'Militärflugzeuge', color: '#ffe066', ids: ['aircraft'] },
   ship: { label: 'Militärschiffe', color: '#c4a7ff', ids: ['ships'] },
   bases: { label: 'Militärbasen', color: '#a3e635', ids: ['bases'] },
@@ -103,7 +103,7 @@ const SOURCE_LABEL = {
   news: 'Nachrichten (RSS)', usgs: 'Erdbeben (USGS)', gdacs: 'Katastrophen (GDACS)', eonet: 'Naturereignisse (NASA)',
   weather: 'Wetter (Open-Meteo)', dwd_warnings: 'Wetterwarnungen (DWD)',
   nina: 'Warnungen (NINA, KATWARN)', gdelt: 'Konflikte (GDELT)', dwd_stations: 'Wetterstationen (DWD)',
-  radiation: 'Strahlung Deutschland (BfS)', eurdep: 'Strahlung Europa (EURDEP)', radon: 'Radon (BfS)', places: 'Ortsverzeichnis (GeoNames)', countries: 'Länderdaten (Weltbank)', cityinfo: 'Stadtinfos (Destatis, Wikidata)', osm_de: 'Masten, Bunker, Leitungen, Wasser (OSM)',
+  radiation: 'Strahlung Deutschland (BfS)', eurdep: 'Strahlung Belgien (Telerad)', radon: 'Radon (BfS)', places: 'Ortsverzeichnis (GeoNames)', countries: 'Länderdaten (Weltbank)', cityinfo: 'Stadtinfos (Destatis, Wikidata)', osm_de: 'Masten, Bunker, Leitungen, Wasser (OSM)',
   internet: 'Seekabel & Internetknoten (TeleGeography, PeeringDB)', nuclear: 'Kernkraftwerke (GeoNuclearData)',
   fires: 'Brände (NASA FIRMS)', outages: 'Internet-Ausfälle (IODA)', frontline: 'Frontverlauf (DeepStateMap)',
   weathermaps: 'Radar & Satellit (DWD, EUMETSAT)', wind: 'Wind (Open-Meteo)',
@@ -748,7 +748,7 @@ function radiationNode(r) {
   // Rot, aber schon seit Tagen so hoch: bekannter belasteter Ort statt neuer Freisetzung
   const lasting = r.status === 3 && r.baseline && r.value < 2 * r.baseline;
   const label = lasting ? 'dauerhaft erhöht – bekannter belasteter Ort' : RADIATION_STATUS[r.status];
-  const station = `${r.network === 'EURDEP' ? 'EURDEP-Station' : 'BfS-Sonde'} ${r.id}`;
+  const station = `${r.network === 'Telerad' ? 'Telerad-Station' : r.network === 'EURDEP' ? 'EURDEP-Station' : 'BfS-Sonde'} ${r.id}`;
   return h('div', {},
     h('h3', { textContent: r.name }),
     h('div', { className: 'meta' }, h('span', { className: 'badge', textContent: label,

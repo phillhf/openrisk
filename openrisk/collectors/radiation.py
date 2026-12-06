@@ -120,30 +120,36 @@ def collect(ctx) -> int:
     return _store(ctx, _wfs(ctx.http, PARAMS, 90)["features"], "BfS", 3600, "https://odlinfo.bfs.de/")
 
 
-EURDEP_PAGE = 1000  # mehr gibt der Server je Abfrage nicht heraus
+# Die EURDEP-Schicht des BfS (alle europäischen Länder) wurde am 28.10.2026 ohne Ankündigung abgeschaltet.
+# Als offene Quelle bleibt das belgische Messnetz Telerad (rund 230 Stationen, Stundenwerte).
+TELERAD_URL = ("https://services2.arcgis.com/u7PyKqO7hEPx3GAs/arcgis/rest/services/Station_WebProj2_1_PROD/"
+               "FeatureServer/0/query")
 
 
 def collect_eurdep(ctx) -> int:
-    """Europa: EURDEP-Messstationen über das BfS. Deutsche Stationen kommen schon direkt vom BfS."""
-    base = {"service": "WFS", "version": "2.0.0", "request": "GetFeature", "outputFormat": "application/json",
-            "typeNames": "opendata:eurdep_latestValue", "sortBy": "id", "count": EURDEP_PAGE,
-            "propertyName": "id,name,site_status,height_above_sea,end_measure,value,geom"}
-
-    def page(start: int) -> dict:
-        return _wfs(ctx.http, {**base, "startIndex": start}, 120)
-
-    first = page(0)
-    total = int(first.get("numberMatched") or len(first["features"]))
-    with ThreadPoolExecutor(4) as pool:  # der Server braucht je Seite einige Sekunden
-        pages = [first, *pool.map(page, range(EURDEP_PAGE, total, EURDEP_PAGE))]
-    # Der Server liefert jede Station mehrfach; je Station zählt der jüngste Wert
-    latest: dict[str, dict] = {}
-    for f in (f for p in pages for f in p["features"]):
-        station = str(f["properties"].get("id") or "")
-        if station.startswith("DE"):
+    """Belgien: Telerad-Messnetz (Stundenwerte, Verlauf alle 6 Stunden)."""
+    r = ctx.http.get(TELERAD_URL, timeout=60, params={
+        "where": "StationType='L'", "returnGeometry": "false", "resultRecordCount": "2000", "f": "json",
+        "outFields": "Name,Location,Lat,Lon,InServiceNL,Unite,Station_Value,Date_Time"})
+    r.raise_for_status()
+    data = r.json()
+    if "error" in data:
+        raise RuntimeError(f"Telerad-Dienst meldet einen Fehler: {data['error'].get('message')}")
+    features = []
+    for f in data.get("features") or []:
+        a = f["attributes"]
+        if a.get("Lat") is None or a.get("Lon") is None or not a.get("Name"):
             continue
-        known = latest.get(station)
-        if not known or (f["properties"].get("end_measure") or "") > (known["properties"].get("end_measure") or ""):
-            latest[station] = f
-    features = list(latest.values())
-    return _store(ctx, features, "EURDEP", 6 * 3600, "https://remon.jrc.ec.europa.eu/")
+        value = a.get("Station_Value")
+        if value is not None and a.get("Unite") not in ("microSv/h", "µSv/h"):
+            value = None
+        try:
+            end = datetime.strptime(a["Date_Time"].replace(" UTC", ""), "%Y-%m-%d %H:%M:%S").isoformat() + "Z"
+        except (KeyError, TypeError, ValueError):
+            end = None
+        features.append({"properties": {
+            "id": "BE:" + a["Name"], "name": a.get("Location") or a["Name"], "end_measure": end, "value": value,
+            "site_status": 1 if a.get("InServiceNL") == "Operationeel" else 0},
+            "geometry": {"coordinates": [a["Lon"], a["Lat"]]}})
+    ctx.db.execute("DELETE FROM radiation WHERE network = 'EURDEP'")  # veraltete Stationen der abgeschalteten Schicht
+    return _store(ctx, features, "Telerad", 6 * 3600, "https://telerad.fgov.be/")
