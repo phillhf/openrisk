@@ -45,6 +45,7 @@ DEFAULTS: dict = {
         "nina": {"enabled": True, "interval_min": 10},
         "dwd_stations": {"enabled": True, "interval_min": 10},
         "radiation": {"enabled": True, "interval_min": 30},  # BfS-Messnetz, Stundenwerte
+        "safecast": {"enabled": True, "interval_min": 60},  # Bürgermessnetz weltweit
         "eurdep": {"enabled": True, "interval_min": 60},  # europäische Strahlungsmessstationen
         "radon": {"enabled": True, "interval_min": 7 * 24 * 60},  # Radonkarten des BfS, ändern sich selten
         "places": {"enabled": True, "interval_min": 90 * 24 * 60},  # Ortsverzeichnis (GeoNames) für die Ortssuche

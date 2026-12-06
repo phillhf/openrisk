@@ -45,6 +45,7 @@ PERIODIC = {
     "dwd_stations": dwd_stations.collect,
     "radiation": radiation.collect,
     "eurdep": radiation.collect_eurdep,
+    "safecast": radiation.collect_safecast,  # weltweit, Bürgermessnetz
     "radon": radon.collect,
     "osm_de": osm_de.collect,
     "internet": internet.collect,

@@ -22,7 +22,7 @@ from __future__ import annotations
 import statistics
 import time
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
+from datetime import datetime, timezone
 
 from .. import db
 
@@ -61,7 +61,7 @@ def baselines(con, now: int) -> dict[str, float]:
     return {station: statistics.median(v) / 1000 for station, v in values.items() if len(v) >= MIN_BASELINE_VALUES}
 
 
-def _store(ctx, features: list[dict], network: str, history_every: int, url: str) -> int:
+def _store(ctx, features: list[dict], network: str, history_every: int, url: str, alerts: bool = True) -> int:
     """Messwerte bewerten und speichern. history_every: Mindestabstand der Verlaufseinträge je Sonde (s)."""
     now = int(time.time())
     usual = baselines(ctx.db, now)
@@ -74,11 +74,13 @@ def _store(ctx, features: list[dict], network: str, history_every: int, url: str
         ts = int(datetime.fromisoformat(p["end_measure"].replace("Z", "+00:00")).timestamp())             if p.get("end_measure") else None
         baseline = usual.get(p["id"])
         status = assess(value, baseline)
+        if not alerts and status == 3:  # Bürgermessnetz (Näherung, bewegliche Geräte): nie als „deutlich erhöht“ ausweisen
+            status = 2
         rows.append((p["id"], network, p.get("name") or p["id"], coords[1], coords[0], p.get("height_above_sea"), ts,
                      value, p.get("value_cosmic"), p.get("value_terrestrial"), baseline, status))
         # Meldung nur bei einem plötzlichen Anstieg gegenüber dem eigenen üblichen Wert. Dauerhaft belastete
         # Orte (z. B. die Sperrzone um Tschernobyl) bleiben rot auf der Karte, erzeugen aber nicht täglich Warnungen.
-        if status == 3 and ts and baseline and value >= 2 * baseline:
+        if alerts and status == 3 and ts and baseline and value >= 2 * baseline:
             day = datetime.fromtimestamp(ts).date().isoformat()
             where = p.get("name") if network == "BfS" else f"{p.get('name')} ({p['id'][:2]})"
             events.append({
@@ -153,3 +155,37 @@ def collect_eurdep(ctx) -> int:
             "geometry": {"coordinates": [a["Lon"], a["Lat"]]}})
     ctx.db.execute("DELETE FROM radiation WHERE network = 'EURDEP'")  # veraltete Stationen der abgeschalteten Schicht
     return _store(ctx, features, "Telerad", 6 * 3600, "https://telerad.fgov.be/")
+
+
+# Weltweit: das Bürgermessnetz Safecast (rund 400 Geräte melden täglich, Schwerpunkt USA, Kanada, Japan, Ukraine,
+# Westafrika). Die Sonden zählen Impulse pro Minute; die Umrechnung in µSv/h ist eine Näherung je Röhrentyp.
+SAFECAST_URL = "https://tt.safecast.org/devices"
+CPM_PER_USV = {"lnd_7318u": 334.0, "lnd_7318c": 334.0, "lnd_7317": 334.0, "lnd_712u": 123.0, "lnd_7128ec": 108.0}
+SAFECAST_MAX_AGE = 48 * 3600  # ältere Meldungen gelten als ausgefallen
+
+
+def collect_safecast(ctx) -> int:
+    """Weltweit: Safecast-Geräte der letzten 48 Stunden (keine Warnmeldungen: Bürgermessnetz, Werte schwanken)."""
+    r = ctx.http.get(SAFECAST_URL, timeout=90)
+    r.raise_for_status()
+    now = time.time()
+    features = []
+    for d in r.json():
+        if d.get("loc_lat") is None or d.get("loc_lon") is None or d.get("dev_test") or not d.get("when_captured"):
+            continue
+        try:
+            ts = datetime.fromisoformat(d["when_captured"].replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            continue
+        if now - ts > SAFECAST_MAX_AGE:
+            continue
+        key = next((k for k in CPM_PER_USV if d.get(k)), None)
+        if not key:
+            continue
+        value = round(d[key] / CPM_PER_USV[key], 3)
+        place = d.get("loc_name") or d.get("device_sn") or f"Gerät {d['device']}"
+        features.append({"properties": {
+            "id": "SC:" + str(d["device"]), "name": place, "site_status": 1, "value": value,
+            "end_measure": datetime.fromtimestamp(ts, timezone.utc).isoformat().replace("+00:00", "Z")},
+            "geometry": {"coordinates": [d["loc_lon"], d["loc_lat"]]}})
+    return _store(ctx, features, "Safecast", 6 * 3600, "https://map.safecast.org/", alerts=False)
