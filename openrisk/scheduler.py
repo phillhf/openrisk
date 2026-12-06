@@ -33,17 +33,25 @@ def run_once(name: str, cfg: dict, geo: Geo, db_path: Path) -> tuple[bool, str]:
     """Einen Sammler synchron ausführen und das Ergebnis im Quellenstatus vermerken."""
     con = db.connect(db_path)
     try:
-        with httpx.Client(timeout=30, follow_redirects=True, headers={"User-Agent": USER_AGENT}) as http:
-            ctx = collectors.Context(http=http, db=con, cfg=cfg["sources"][name], geo=geo,
-                                     data_dir=db_path.parent)
-            count = collectors.PERIODIC[name](ctx)
+        for attempt in range(3):  # Verbindungsabbrüche (Handy-Netz) bis zu zweimal wiederholen
+            try:
+                with httpx.Client(timeout=30, follow_redirects=True, headers={"User-Agent": USER_AGENT}) as http:
+                    ctx = collectors.Context(http=http, db=con, cfg=cfg["sources"][name], geo=geo,
+                                             data_dir=db_path.parent)
+                    count = collectors.PERIODIC[name](ctx)
+                break
+            except Exception as e:
+                con.rollback()
+                if attempt == 2 or not ("ConnectError" in repr(e) or "ConnectTimeout" in repr(e) or isinstance(e, (httpx.ConnectError, httpx.ConnectTimeout))):
+                    raise
+                time.sleep(4)
         con.commit()
         db.set_status(con, name, True, "ok", count)
         return True, f"{count} Datensätze"
     except Exception as e:
         con.rollback()
         offline = isinstance(e, (httpx.ConnectError, httpx.ConnectTimeout))
-        message = ("offline – keine Verbindung" if offline else str(e) if isinstance(e, collectors.NotReady)
+        message = (f"offline – keine Verbindung ({str(e)[:120]})" if offline else str(e) if isinstance(e, collectors.NotReady)
                    else f"{type(e).__name__}: {e}")[:300]
         db.set_status(con, name, False, message, None)
         return False, message
