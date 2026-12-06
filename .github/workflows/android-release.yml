@@ -40,4 +40,4 @@ jobs:
           cp android/app/build/outputs/apk/release/app-release.apk "OpenRisk-Android-${VERSION}.apk"
           NOTES="OpenRisk als Android-App (Version ${VERSION}). Der Server läuft im Handy; Daten holt der Knopf „Aktualisieren“, Warnungen von NINA/KATWARN und DWD kommen als Benachrichtigung. Zum Ausprobieren: APK herunterladen und installieren (unbekannte Quellen erlauben). Beim ersten Start wählst du im Assistenten Karte und Daten."
           gh release view "$TAG" >/dev/null 2>&1 && gh release upload "$TAG" "OpenRisk-Android-${VERSION}.apk" --clobber \
-            || gh release create "$TAG" "OpenRisk-Android-${VERSION}.apk" --title "OpenRisk Android ${VERSION}" --notes "$NOTES" --prerelease
+            || gh release create "$TAG" "OpenRisk-Android-${VERSION}.apk" --title "OpenRisk Android ${VERSION}" --notes "$NOTES" --latest=false
