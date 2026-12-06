@@ -62,6 +62,10 @@ tasks.configureEach {
     if (name.matches(Regex("(merge|generate|package|lint).*(Assets|Resources|Python).*"))) dependsOn(syncPython, syncAssets)
 }
 
+dependencies {
+    implementation("androidx.work:work-runtime:2.10.2")
+}
+
 chaquopy {
     defaultConfig {
         version = "3.12"

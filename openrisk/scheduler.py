@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
+import threading
 import time
 from pathlib import Path
 
@@ -56,6 +58,45 @@ class Scheduler:
         self.wake: dict[str, asyncio.Event] = {}
         self.loop: asyncio.AbstractEventLoop | None = None
         self.ships_task: asyncio.Task | None = None
+        # Betriebsart "auf Knopfdruck" (Android): kein Dauer-Takt, Aktualisieren holt den Stand von jetzt
+        self.manual = bool(os.environ.get("OPENRISK_ANDROID")) or bool(cfg.get("collect", {}).get("manual"))
+        self.job: dict = {"state": "idle", "items": {}, "started": None, "finished": None}
+        self._job_lock = threading.Lock()
+
+    def refresh_all(self, only: list[str] | None = None) -> dict:
+        """Alle gewählten Quellen einmal abrufen (im Hintergrund); Zustand je Quelle in self.job."""
+        with self._job_lock:
+            if self.job["state"] == "running":
+                return self.job
+            names = [n for n in self.enabled() if not only or n in only]
+            if not only:  # seltene, große Abrufe nur, wenn sie fällig sind (oder noch nie liefen)
+                now, data_dir = time.time(), self.db_path.parent
+                for n in list(names):
+                    interval = self.cfg["sources"][n]["interval_min"] * 60
+                    if interval >= 86400 and (n not in READY or READY[n](data_dir)) and self._last_ok(n) + interval > now:
+                        names.remove(n)
+            names.sort(key=lambda n: (n in settings.SETUP_SOURCES, n == "cityinfo"))  # leichte zuerst, Ortsverzeichnis vor Stadtinfos
+            self.job = {"state": "running", "started": time.time(), "finished": None,
+                        "items": {n: {"state": "waiting", "message": ""} for n in names}}
+            threading.Thread(target=self._run_job, args=(names,), daemon=True).start()
+            return self.job
+
+    def _run_job(self, names: list[str]) -> None:
+        from concurrent.futures import ThreadPoolExecutor
+
+        def one(name: str) -> None:
+            item = self.job["items"][name]
+            item["state"] = "running"
+            ok, message = run_once(name, self.cfg, self.geo, self.db_path)
+            item.update(state="ok" if ok else "error", message=message)
+
+        light = [n for n in names if n not in settings.SETUP_SOURCES]
+        heavy = [n for n in names if n in settings.SETUP_SOURCES]
+        with ThreadPoolExecutor(4) as pool:
+            list(pool.map(one, light))
+        for n in heavy:
+            one(n)
+        self.job.update(state="done", finished=time.time())
 
     def skipped(self) -> set[str]:
         """Vom Nutzer abgewählte Quellen; vor Abschluss des Einrichtungsassistenten ruhen alle großen Abrufe."""
@@ -68,7 +109,9 @@ class Scheduler:
 
     def sync(self) -> None:
         """Nach dem Assistenten (aus einem beliebigen Thread): neu gewählte Quellen starten."""
-        if self.loop:
+        if self.manual:
+            self.refresh_all()
+        elif self.loop:
             self.loop.call_soon_threadsafe(self._sync)
 
     def _sync(self) -> None:
@@ -120,6 +163,9 @@ class Scheduler:
 
     def start(self) -> None:
         self.loop = asyncio.get_running_loop()
+        if self.manual:
+            self.tasks.append(asyncio.create_task(self._cleanup_loop()))
+            return
         for i, name in enumerate(self.enabled()):
             self.wake[name] = asyncio.Event()
             self.tasks.append(asyncio.create_task(self._loop(name, start_delay=i * 2)))
@@ -147,6 +193,8 @@ class Scheduler:
             self.loop.call_soon_threadsafe(self._start_ships)
 
     def trigger(self, name: str | None = None) -> list[str]:
+        if self.manual:
+            return list(self.refresh_all([name] if name else None)["items"])
         names = [n for n in ([name] if name else list(self.wake)) if n in self.wake]
         for n in names:  # wird aus Arbeits-Threads des Servers aufgerufen
             self.loop.call_soon_threadsafe(self.wake[n].set)

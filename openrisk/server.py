@@ -392,7 +392,7 @@ def create_app(cfg: dict, collect: bool = True) -> Starlette:
                 "interval_min": source_cfg.get("interval_min"),
                 **{k: rows.get(name, {}).get(k) for k in ("last_run", "last_ok", "ok", "message", "count")}})
         return JSONResponse({
-            "now": int(time.time()), "version": __version__, "collecting": collect, "sources": sources,
+            "now": int(time.time()), "version": __version__, "collecting": collect, "manual": scheduler.manual, "sources": sources,
             "db_bytes": db_path.stat().st_size if db_path.exists() else 0,
             "events": con().execute("SELECT COUNT(*) FROM events").fetchone()[0],
             "track_points": con().execute("SELECT COUNT(*) FROM track_points").fetchone()[0],
@@ -416,6 +416,28 @@ def create_app(cfg: dict, collect: bool = True) -> Starlette:
         for name in names:
             st = setup_tools[name]
             st.update(state="running", started=time.time(), message="wird gestartet …")
+            if os.environ.get("OPENRISK_ANDROID"):  # auf Android gibt es keinen eigenen Python-Prozess
+                import contextlib
+                import runpy
+
+                class Tap:
+                    def write(self, text):
+                        if text.strip():
+                            st["message"] = text.strip()[-140:]
+                        return len(text)
+
+                    def flush(self):
+                        pass
+                try:
+                    with contextlib.redirect_stdout(Tap()), contextlib.redirect_stderr(Tap()):
+                        runpy.run_path(str(ROOT / "tools" / f"fetch_{name}.py"), run_name="__main__")
+                    ok = (data_dir / "geo" / f"{name}.geojson").exists()
+                except BaseException as e:  # SystemExit der Werkzeuge eingeschlossen
+                    ok = isinstance(e, SystemExit) and not e.code and (data_dir / "geo" / f"{name}.geojson").exists()
+                    st["message"] = str(e)[:140] if not ok else "fertig"
+                st.update(state="done" if ok else "error", finished=time.time(),
+                          message="fertig" if ok else (st["message"] or "fehlgeschlagen"))
+                continue
             try:
                 proc = subprocess.Popen([sys.executable, str(ROOT / "tools" / f"fetch_{name}.py")], cwd=ROOT,
                                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
@@ -489,7 +511,10 @@ def create_app(cfg: dict, collect: bool = True) -> Starlette:
             settings.save(data_dir, {"setup_done": True, "skip_sources": []})
 
     def refresh(request: Request, body: dict) -> JSONResponse:
-        return JSONResponse({"triggered": scheduler.trigger(body.get("source"))})
+        return JSONResponse({"triggered": scheduler.trigger(body.get("source")), "job": scheduler.job})
+
+    def refresh_state(request: Request) -> JSONResponse:
+        return JSONResponse({**scheduler.job, "now": time.time()})
 
     def map_state() -> dict:
         return {"file": mapfetch.info(world), "job": map_job.state, "zoom_limit": settings.map_zoom_limit(data_dir),
@@ -780,6 +805,7 @@ def create_app(cfg: dict, collect: bool = True) -> Starlette:
         Route("/api/setup", setup_get),
         Route("/api/setup", guarded(setup_apply), methods=["POST"]),
         Route("/api/refresh", guarded(refresh), methods=["POST"]),
+        Route("/api/refresh", refresh_state),
         Route("/api/map", map_get),
         Route("/api/map", guarded(map_download), methods=["POST"]),
         Route("/api/map", guarded(map_delete), methods=["DELETE"]),

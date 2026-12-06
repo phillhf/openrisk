@@ -121,6 +121,15 @@
       <h2>Einstellungen</h2>
       <button class="icon" aria-label="Schließen">×</button>
     </form>
+    <section id="notify-section" hidden>
+      <h2>Warnungen als Benachrichtigung</h2>
+      <p class="muted">Die App prüft etwa alle 15 Minuten im Hintergrund NINA, KATWARN und den Deutschen Wetterdienst
+        (je nach Akkusparmodus auch seltener).</p>
+      <label class="setup-opt"><input id="notify-on" type="checkbox"><span>Neue Warnungen melden</span></label>
+      <div class="row"><label for="notify-min">Ab Stufe</label>
+        <select id="notify-min"><option value="1">gering</option><option value="2">mittel</option>
+          <option value="3">hoch</option><option value="4">kritisch</option></select></div>
+    </section>
     <section>
       <h2>Einrichtungsassistent</h2>
       <p class="muted">Karte und weitere Daten auswählen und laden – mit Fortschritt.</p>

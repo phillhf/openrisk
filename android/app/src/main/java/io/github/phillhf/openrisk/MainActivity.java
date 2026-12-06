@@ -1,6 +1,14 @@
 package io.github.phillhf.openrisk;
 
+import android.Manifest;
 import android.app.Activity;
+import android.content.pm.PackageManager;
+import android.os.Build;
+import android.webkit.JavascriptInterface;
+import androidx.work.ExistingPeriodicWorkPolicy;
+import androidx.work.PeriodicWorkRequest;
+import androidx.work.WorkManager;
+import java.util.concurrent.TimeUnit;
 import android.os.Bundle;
 import android.util.Log;
 import android.webkit.WebSettings;
@@ -80,8 +88,29 @@ public class MainActivity extends Activity {
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
         web.setWebViewClient(new WebViewClient());
+        web.addJavascriptInterface(new Bridge(), "OpenRiskApp");
         setContentView(web);
         web.loadUrl("http://127.0.0.1:" + PORT + "/");
+    }
+
+    /** Brücke für die Oberfläche: Warn-Benachrichtigungen ein- und ausschalten. */
+    private class Bridge {
+        @JavascriptInterface
+        public void setNotifications(boolean on) {
+            runOnUiThread(() -> {
+                WorkManager wm = WorkManager.getInstance(MainActivity.this);
+                if (on) {
+                    if (Build.VERSION.SDK_INT >= 33
+                            && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                        requestPermissions(new String[] {Manifest.permission.POST_NOTIFICATIONS}, 1);
+                    }
+                    wm.enqueueUniquePeriodicWork("warnungen", ExistingPeriodicWorkPolicy.UPDATE,
+                            new PeriodicWorkRequest.Builder(WarnWorker.class, 15, TimeUnit.MINUTES).build());
+                } else {
+                    wm.cancelUniqueWork("warnungen");
+                }
+            });
+        }
     }
 
     @Override

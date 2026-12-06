@@ -2071,6 +2071,7 @@ function bindControls() {
   });
   $('#live').addEventListener('click', () => setMoment(null));
   $('#refresh').addEventListener('click', async () => {
+    if (state.status?.manual) return startRefresh(); // Android: Stand von jetzt holen, mit Fortschritt
     await send('POST', '/api/refresh');
     setTimeout(() => { loadStatus(); reloadAll(); }, 6000);
   });
@@ -2197,6 +2198,42 @@ async function main() {
   setInterval(renderFeed, 60_000 * 5); // relative Zeitangaben auffrischen
 }
 
+// ------------------------------------------------- Aktualisieren auf Knopfdruck (Betriebsart ohne Dauer-Takt)
+let refreshTimer = null;
+async function startRefresh() {
+  const job = await send('POST', '/api/refresh');
+  if (job.error) { failed(new Error(job.error)); return; }
+  showRefresh(job.job);
+  pollRefresh();
+}
+async function pollRefresh() {
+  clearTimeout(refreshTimer);
+  const job = await api('/api/refresh');
+  showRefresh(job);
+  if (job.state === 'running') { refreshTimer = setTimeout(() => pollRefresh().catch(failed), 1500); return; }
+  await loadStatus();
+  forgetSeen();
+  reloadAll();
+  setTimeout(() => { if (!refreshTimer || state.refreshDone) $('#refresh-panel').hidden = true; }, 6000);
+}
+function showRefresh(job) {
+  let panel = document.getElementById('refresh-panel');
+  if (!panel) { panel = h('div', { id: 'refresh-panel', role: 'status' }); document.body.append(panel); }
+  const items = Object.entries(job.items ?? {});
+  const done = items.filter(([, i]) => ['ok', 'error'].includes(i.state)).length;
+  const failedCount = items.filter(([, i]) => i.state === 'error').length;
+  state.refreshDone = job.state === 'done';
+  panel.hidden = false;
+  panel.replaceChildren(
+    h('b', { textContent: job.state === 'running' ? `Aktualisiere … ${done} von ${items.length}`
+      : `Aktualisiert: ${done - failedCount} von ${items.length}${failedCount ? `, ${failedCount} ohne Verbindung/Fehler` : ''}` }),
+    h('progress', { max: Math.max(1, items.length), value: done }),
+    h('ul', {}, ...items.map(([name, i]) => h('li', { className: i.state },
+      h('span', { textContent: { waiting: '…', running: '⏳', ok: '✓', error: '⚠' }[i.state] }),
+      ` ${SOURCE_LABEL[name] ?? name}${i.state === 'error' ? ` – ${i.message}` : ''}`))),
+    h('button', { textContent: 'Schließen', onclick: () => { panel.hidden = true; } }));
+}
+
 // ------------------------------------------------------------ Einrichtungsassistent
 const MAP_STEPS = { 0: 'Keine Karte jetzt (nur Länderumrisse)', 5: 'Stufe 5 – Länder, Großstädte (15 MB)',
   6: 'Stufe 6 – Regionen, Fernstraßen (45 MB)', 7: 'Stufe 7 – mittlere Städte (190 MB, empfohlen)',
@@ -2285,7 +2322,23 @@ function renderSetupProgress(info) {
   }, 2000);
 }
 
+async function initNotify() {
+  if (!window.OpenRiskApp) return; // nur in der Android-App
+  $('#notify-section').hidden = false;
+  const current = (await api('/api/map')).settings;
+  $('#notify-on').checked = current.notify_enabled;
+  $('#notify-min').value = String(current.notify_min);
+  const save = async () => {
+    await send('POST', '/api/settings', { notify_enabled: $('#notify-on').checked, notify_min: Number($('#notify-min').value) });
+    window.OpenRiskApp.setNotifications($('#notify-on').checked);
+  };
+  $('#notify-on').addEventListener('change', () => save().catch(failed));
+  $('#notify-min').addEventListener('change', () => save().catch(failed));
+  window.OpenRiskApp.setNotifications($('#notify-on').checked); // Auftrag nach einem Neustart des Geräts wiederherstellen
+}
+
 async function initSetup() {
+  initNotify().catch(failed);
   $('#setup-open').addEventListener('click', () => { $('#settings').close(); openSetup().catch(failed); });
   $('#setup').addEventListener('close', () => clearTimeout(setupTimer));
   const info = await api('/api/setup');

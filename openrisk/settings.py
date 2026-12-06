@@ -17,6 +17,8 @@ DEFAULTS = {
     "ai": {},  # KI-Lagebericht (optional): provider, url, model, key - siehe brief.PROVIDERS
     "setup_done": False,  # Einrichtungsassistent beim ersten Start abgeschlossen?
     "skip_sources": [],  # Datenquellen, die der Nutzer im Assistenten abgewählt hat
+    "notify_enabled": False,  # Android: neue Warnungen (NINA, DWD) als Benachrichtigung
+    "notify_min": 3,  # ab welcher Stufe (1 gering … 4 kritisch)
 }
 # Große oder seltene Abrufe, die der Einrichtungsassistent einzeln zur Wahl stellt:
 # (Schlüssel, Name, Hinweis, Sammler)
@@ -84,6 +86,10 @@ def save(data_dir: Path, changes: dict) -> dict:
             current["api_keys"].pop(name, None)
     if "skip_sources" in changes:
         current["skip_sources"] = sorted({n for n in changes["skip_sources"] if n in SETUP_SOURCES})
+    if "notify_enabled" in changes:
+        current["notify_enabled"] = bool(changes["notify_enabled"])
+    if changes.get("notify_min") in (1, 2, 3, 4):
+        current["notify_min"] = changes["notify_min"]
     if "setup_done" in changes:
         current["setup_done"] = bool(changes["setup_done"])
     if isinstance(changes.get("ai"), dict):
@@ -139,7 +145,8 @@ def public(data_dir: Path, fallbacks: dict | None = None) -> dict:
         keys.append({"name": name, **meta, "set": bool(value), "tail": value[-4:] if len(value) >= 12 else ""})
     from .brief import PROVIDERS
     ai = current["ai"]
-    return {"setup_done": current["setup_done"], "history_days": current["history_days"],
+    return {"setup_done": current["setup_done"], "notify_enabled": current["notify_enabled"],
+            "notify_min": current["notify_min"], "history_days": current["history_days"],
             "track_days": current["track_days"], "api_keys": keys,
             "ai": {"provider": ai.get("provider", ""), "url": ai.get("url", ""), "model": ai.get("model", ""),
                    "key_set": bool(ai.get("key")), "tail": ai.get("key", "")[-4:] if len(ai.get("key", "")) >= 12 else ""},

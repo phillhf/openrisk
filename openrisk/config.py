@@ -14,7 +14,7 @@ DEFAULTS: dict = {
     "storage": {
         "data_dir": "data",
     },
-    "collect": {"enabled": True},
+    "collect": {"enabled": True, "manual": False},  # manual: keine Dauer-Abrufe, nur auf Knopfdruck (Android)
     "sources": {
         "news": {
             "enabled": True,
