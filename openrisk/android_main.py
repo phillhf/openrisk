@@ -9,6 +9,49 @@ import os
 from pathlib import Path
 
 
+def _dns_fallback() -> None:
+    """Manche Handy-Netze liefern für einzelne Hosts keine Adresse (Errno 7). Dann fragt die App
+    ersatzweise über DNS-over-HTTPS (Cloudflare, direkt per IP) nach, damit alle Quellen erreichbar bleiben."""
+    import json
+    import socket
+    import urllib.request
+
+    original = socket.getaddrinfo
+    cache: dict[str, list[str]] = {}
+
+    def resolve(host: str) -> list[str]:
+        if host in cache:
+            return cache[host]
+        found: list[str] = []
+        for server in ("https://1.1.1.1/dns-query", "https://8.8.8.8/resolve"):
+            try:
+                req = urllib.request.Request(f"{server}?name={host}&type=A", headers={"accept": "application/dns-json"})
+                with urllib.request.urlopen(req, timeout=8) as r:
+                    found = [a["data"] for a in json.load(r).get("Answer", []) if a.get("type") == 1]
+                if found:
+                    break
+            except Exception:
+                continue
+        cache[host] = found
+        return found
+
+    def patched(host, port, *args, **kwargs):
+        try:
+            return original(host, port, *args, **kwargs)
+        except socket.gaierror:
+            if not isinstance(host, str) or host[:1].isdigit() or host in ("localhost",):
+                raise
+            addresses = resolve(host)
+            if not addresses:
+                raise
+            out = []
+            for a in addresses:
+                out += original(a, port, *args, **kwargs)
+            return out
+
+    socket.getaddrinfo = patched
+
+
 def start(app_dir: str, port: int) -> None:
     # vor dem Import der Konfiguration setzen: ROOT zeigt auf den App-Ordner (web/, tools/, data/)
     os.environ["OPENRISK_ROOT"] = str(Path(app_dir))
@@ -16,6 +59,7 @@ def start(app_dir: str, port: int) -> None:
 
     import uvicorn
 
+    _dns_fallback()
     from . import config
     from .server import create_app
 
@@ -37,6 +81,7 @@ def check_warnings(app_dir: str) -> str:
 
     os.environ["OPENRISK_ROOT"] = str(Path(app_dir))
     os.environ["OPENRISK_ANDROID"] = "1"
+    _dns_fallback()
     from . import config, db, settings
     from .geo import Geo
     from .scheduler import run_once
