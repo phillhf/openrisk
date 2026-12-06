@@ -8,6 +8,8 @@ import math
 import os
 import shutil
 import sqlite3
+import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -382,10 +384,11 @@ def create_app(cfg: dict, collect: bool = True) -> Starlette:
     def status(request: Request) -> JSONResponse:
         rows = {r["name"]: dict(r) for r in con().execute("SELECT * FROM sources")}
         sources = []
+        skipped = scheduler.skipped()
         for name in [*collectors.PERIODIC, "ships"]:
             source_cfg = cfg["sources"][name]
             sources.append({
-                "name": name, "enabled": collect and source_cfg.get("enabled", True),
+                "name": name, "enabled": collect and source_cfg.get("enabled", True) and name not in skipped,
                 "interval_min": source_cfg.get("interval_min"),
                 **{k: rows.get(name, {}).get(k) for k in ("last_run", "last_ok", "ok", "message", "count")}})
         return JSONResponse({
@@ -404,6 +407,86 @@ def create_app(cfg: dict, collect: bool = True) -> Starlette:
                                                                                  "masts", "bunkers", "telecom", "water", "nuclear", "fires", "frontline", "cables",
                                                                                  "landings", "ixp", "datacenters")},
         })
+
+    # ------------------------------------------------------ Einrichtungsassistent
+    setup_tools: dict[str, dict] = {}
+    setup_lock = threading.Lock()
+
+    def run_tools(names: list[str]) -> None:
+        for name in names:
+            st = setup_tools[name]
+            st.update(state="running", started=time.time(), message="wird gestartet …")
+            try:
+                proc = subprocess.Popen([sys.executable, str(ROOT / "tools" / f"fetch_{name}.py")], cwd=ROOT,
+                                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                        encoding="utf-8", errors="replace")
+                for line in proc.stdout:
+                    if line.strip():
+                        st["message"] = line.strip()[-140:]
+                proc.wait()
+                ok = proc.returncode == 0 and (data_dir / "geo" / f"{name}.geojson").exists()
+                st.update(state="done" if ok else "error", finished=time.time(),
+                          message="fertig" if ok else (st["message"] or "fehlgeschlagen"))
+            except OSError as e:
+                st.update(state="error", finished=time.time(), message=str(e))
+
+    def setup_state() -> dict:
+        current = settings.load(data_dir)
+        rows = {r["name"]: dict(r) for r in con().execute("SELECT * FROM sources")}
+        skip = set(current["skip_sources"])
+        options = []
+        for key, label, hint, names in settings.SETUP_OPTIONS:
+            chosen = current["setup_done"] and not skip.intersection(names)
+            if not chosen:
+                state, message = "off", ""
+            else:
+                parts = [rows.get(n, {}) for n in names]
+                if all(r.get("last_ok") for r in parts):
+                    state, message = "done", ""
+                elif any(r.get("last_run") and r.get("ok") == 0 for r in parts):
+                    state, message = "error", next(r.get("message") for r in parts if r.get("ok") == 0)
+                else:
+                    state, message = "running", ""
+            options.append({"key": key, "label": label, "hint": hint, "chosen": chosen, "state": state,
+                            "message": message})
+        return {"needed": not current["setup_done"], "options": options, "map_zooms": list(settings.SETUP_MAP_ZOOMS),
+                "tools": [{"key": k, "label": label, "hint": hint, **setup_tools.get(k, {"state": "off"})}
+                          for k, label, hint in settings.SETUP_TOOLS],
+                "map": {**map_job.state, "file": mapfetch.info(world)}, "now": time.time()}
+
+    def setup_get(request: Request) -> JSONResponse:
+        return JSONResponse(setup_state())
+
+    def setup_apply(request: Request, body: dict) -> JSONResponse:
+        chosen = set(body.get("sources") or [])
+        skip = [n for key, _, _, names in settings.SETUP_OPTIONS if key not in chosen for n in names]
+        settings.save(data_dir, {"skip_sources": skip, "setup_done": True})
+        try:
+            zoom = int(body.get("map_zoom") or 0)
+        except (TypeError, ValueError):
+            zoom = 0
+        if zoom in settings.SETUP_MAP_ZOOMS and zoom > 0 and not map_job.running():
+            try:
+                map_job.start(zoom)
+            except mapfetch.MapError:
+                pass
+        with setup_lock:
+            wanted = [k for k, _, _ in settings.SETUP_TOOLS if k in (body.get("tools") or [])
+                      and setup_tools.get(k, {}).get("state") != "running"]
+            for k in wanted:
+                setup_tools[k] = {"state": "waiting", "message": "wartet"}
+            if wanted:
+                threading.Thread(target=run_tools, args=(wanted,), daemon=True).start()
+        scheduler.sync()
+        return JSONResponse(setup_state())
+
+    def migrate_setup() -> None:
+        """Bestehende Installation (Karte oder Daten vorhanden): Assistent nicht aufdrängen."""
+        marks = ",".join("?" * len(settings.SETUP_SOURCES))
+        if not settings.load(data_dir)["setup_done"] and (world.exists() or con().execute(
+                f"SELECT COUNT(*) FROM sources WHERE last_ok IS NOT NULL AND name IN ({marks})",
+                tuple(settings.SETUP_SOURCES)).fetchone()[0]):
+            settings.save(data_dir, {"setup_done": True, "skip_sources": []})
 
     def refresh(request: Request, body: dict) -> JSONResponse:
         return JSONResponse({"triggered": scheduler.trigger(body.get("source"))})
@@ -666,6 +749,7 @@ def create_app(cfg: dict, collect: bool = True) -> Starlette:
 
     @contextlib.asynccontextmanager
     async def lifespan(app: Starlette):
+        migrate_setup()
         if collect:
             scheduler.start()
             threading.Thread(target=assets.fetch_missing, daemon=True).start()  # z. B. nach einem Update
@@ -693,6 +777,8 @@ def create_app(cfg: dict, collect: bool = True) -> Starlette:
         Route("/api/places", place_search),
         Route("/api/place", place_info),
         Route("/api/country", country),
+        Route("/api/setup", setup_get),
+        Route("/api/setup", guarded(setup_apply), methods=["POST"]),
         Route("/api/refresh", guarded(refresh), methods=["POST"]),
         Route("/api/map", map_get),
         Route("/api/map", guarded(map_download), methods=["POST"]),

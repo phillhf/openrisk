@@ -57,8 +57,24 @@ class Scheduler:
         self.loop: asyncio.AbstractEventLoop | None = None
         self.ships_task: asyncio.Task | None = None
 
+    def skipped(self) -> set[str]:
+        """Vom Nutzer abgewählte Quellen; vor Abschluss des Einrichtungsassistenten ruhen alle großen Abrufe."""
+        current = settings.load(self.db_path.parent)
+        return set(settings.SETUP_SOURCES) if not current["setup_done"] else set(current["skip_sources"])
+
     def enabled(self) -> list[str]:
-        return [n for n in collectors.PERIODIC if self.cfg["sources"][n].get("enabled", True)]
+        skip = self.skipped()
+        return [n for n in collectors.PERIODIC if self.cfg["sources"][n].get("enabled", True) and n not in skip]
+
+    def sync(self) -> None:
+        """Nach dem Assistenten (aus einem beliebigen Thread): neu gewählte Quellen starten."""
+        if self.loop:
+            self.loop.call_soon_threadsafe(self._sync)
+
+    def _sync(self) -> None:
+        for i, name in enumerate(n for n in self.enabled() if n not in self.wake):
+            self.wake[name] = asyncio.Event()
+            self.tasks.append(asyncio.create_task(self._loop(name, start_delay=i * 2)))
 
     async def _loop(self, name: str, start_delay: float) -> None:
         interval = self.cfg["sources"][name]["interval_min"] * 60

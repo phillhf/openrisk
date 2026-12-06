@@ -254,3 +254,16 @@ code { background: var(--panel-2); padding: 0 4px; border-radius: 4px; }
 #stale { position: absolute; left: 50%; top: 10px; transform: translateX(-50%); z-index: 5; background: rgba(11, 15, 20, .88);
   color: #fbbf24; border: 1px solid #5b4a1a; border-radius: 14px; padding: 4px 12px; font-size: 12px; pointer-events: none; }
 #stale[hidden] { display: none; }
+
+/* Einrichtungsassistent */
+#setup { max-width: 560px; width: 92vw; }
+#setup h3 { margin: 14px 0 6px; font-size: 13px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+.setup-opt { display: flex; gap: 10px; align-items: flex-start; padding: 5px 0; cursor: pointer; }
+.setup-opt small { display: block; color: var(--muted); font-size: 11px; }
+#setup select { width: 100%; }
+.setup-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 16px; }
+.setup-actions .primary { font-weight: 600; }
+.setup-list { list-style: none; margin: 0; padding: 0; }
+.setup-list li { display: flex; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.setup-list progress { width: 100%; margin-top: 4px; }
+.setup-icon { width: 20px; text-align: center; }

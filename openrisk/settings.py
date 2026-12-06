@@ -15,7 +15,28 @@ DEFAULTS = {
     "api_keys": {},  # Name -> Schlüssel, siehe API_KEYS
     "update_source": "",  # Ordner oder Web-Adresse mit latest.json (siehe updater.py); leer = keine
     "ai": {},  # KI-Lagebericht (optional): provider, url, model, key - siehe brief.PROVIDERS
+    "setup_done": False,  # Einrichtungsassistent beim ersten Start abgeschlossen?
+    "skip_sources": [],  # Datenquellen, die der Nutzer im Assistenten abgewählt hat
 }
+# Große oder seltene Abrufe, die der Einrichtungsassistent einzeln zur Wahl stellt:
+# (Schlüssel, Name, Hinweis, Sammler)
+SETUP_OPTIONS = [
+    ("osm_de", "Deutschland: Masten, Bunker, Leitungen, Wasserstellen", "OpenStreetMap, einige Minuten, ca. 30 MB", ["osm_de"]),
+    ("radon", "Radon (Bundesamt für Strahlenschutz)", "klein, wenige Minuten", ["radon"]),
+    ("places", "Ortssuche und Stadtinfos", "GeoNames und Wikidata, etwa 10–20 Minuten, ca. 150 MB", ["places", "cityinfo"]),
+    ("weathermaps", "Regenradar und Satellitenwolken", "laufend, ca. 120 MB pro Tag", ["weathermaps"]),
+    ("nuclear", "Kernkraftwerke weltweit", "klein", ["nuclear"]),
+    ("internet", "Seekabel, Internetknoten, Rechenzentren", "klein", ["internet"]),
+    ("fires", "Brände vom Satelliten (NASA)", "laufend, ca. 6 MB je Abruf", ["fires"]),
+    ("frontline", "Frontverlauf Ukraine", "klein", ["frontline"]),
+]
+SETUP_SOURCES = {name for *_, names in SETUP_OPTIONS for name in names}
+# Einmal zu erzeugende Dateien (Werkzeuge in tools/): (Schlüssel, Name, Hinweis)
+SETUP_TOOLS = [
+    ("pipelines", "Öl-Pipelines weltweit", "OpenStreetMap, 10–20 Minuten"),
+    ("bases", "Militärbasen weltweit", "OpenStreetMap, 10–20 Minuten"),
+]
+SETUP_MAP_ZOOMS = (0, 5, 6, 7, 8, 9, 10)
 MAP_ZOOM_MAX = 15  # höchste Stufe der Quelle (ganze Welt 138 GB); einzelne Länder sind viel kleiner
 HISTORY_CHOICES = (30, 90, 180, 365, 730, 0)
 TRACK_CHOICES = (2, 30, 90, 180, 365, 0)
@@ -61,6 +82,10 @@ def save(data_dir: Path, changes: dict) -> dict:
             current["api_keys"][name] = str(value).strip()
         else:  # leer = Schlüssel entfernen
             current["api_keys"].pop(name, None)
+    if "skip_sources" in changes:
+        current["skip_sources"] = sorted({n for n in changes["skip_sources"] if n in SETUP_SOURCES})
+    if "setup_done" in changes:
+        current["setup_done"] = bool(changes["setup_done"])
     if isinstance(changes.get("ai"), dict):
         current["ai"] = _ai(current["ai"], changes["ai"])
     _write(data_dir, current)
@@ -114,7 +139,7 @@ def public(data_dir: Path, fallbacks: dict | None = None) -> dict:
         keys.append({"name": name, **meta, "set": bool(value), "tail": value[-4:] if len(value) >= 12 else ""})
     from .brief import PROVIDERS
     ai = current["ai"]
-    return {"history_days": current["history_days"],
+    return {"setup_done": current["setup_done"], "history_days": current["history_days"],
             "track_days": current["track_days"], "api_keys": keys,
             "ai": {"provider": ai.get("provider", ""), "url": ai.get("url", ""), "model": ai.get("model", ""),
                    "key_set": bool(ai.get("key")), "tail": ai.get("key", "")[-4:] if len(ai.get("key", "")) >= 12 else ""},

@@ -20,7 +20,7 @@ sollen. Still: `OpenRisk-Setup-<Version>.exe /VERYSILENT /DIR="D:\OpenRisk" /POR
 (weitere Schalter: `/PYTHON=1`, `/NODESKTOP=1`, `/AUTOSTART=1`, `/NOPIPELINES=1`, `/NOBASES=1`).
 Das Setup baut `python tools/build_setup.py` (Inno Setup 6); `tools/publish.py` hängt es an jedes Release.
 
-Der Installer fragt Installationsort und Port ab (Karten und weitere Daten lädt man danach unter Einstellungen), richtet Python-Umgebung
+Der Installer fragt Installationsort und Port ab; Karte und weitere Daten wählt man beim ersten Start im Einrichtungsassistenten, richtet Python-Umgebung
 und Abhängigkeiten ein und lädt alles, was offline gebraucht wird. Voraussetzung ist
 Python 3.11 oder neuer; fehlt es, bietet der Installer die Installation an (Windows:
 winget, Linux: apt).

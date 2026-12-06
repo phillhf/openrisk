@@ -2178,6 +2178,7 @@ async function main() {
   renderLegend();
   renderRisk();
   renderFeed();
+  initSetup().catch(failed);
   // Takt nach den Sammlern: Flugzeuge kommen alle 2 Minuten, Meldungen und Stationen alle 10-15
   await Promise.all([every(60, loadEvents), every(60, loadRisk), every(60, loadVehicles), every(600, loadWeather), every(300, loadStations),
     every(600, loadRadiation),
@@ -2194,6 +2195,101 @@ async function main() {
     loadBrief().catch(failed);
   });
   setInterval(renderFeed, 60_000 * 5); // relative Zeitangaben auffrischen
+}
+
+// ------------------------------------------------------------ Einrichtungsassistent
+const MAP_STEPS = { 0: 'Keine Karte jetzt (nur Länderumrisse)', 5: 'Stufe 5 – Länder, Großstädte (15 MB)',
+  6: 'Stufe 6 – Regionen, Fernstraßen (45 MB)', 7: 'Stufe 7 – mittlere Städte (190 MB, empfohlen)',
+  8: 'Stufe 8 – Kleinstädte, Landstraßen (560 MB)', 9: 'Stufe 9 – Ortsteile (1,6 GB)',
+  10: 'Stufe 10 – Stadtstraßen grob (3,8 GB)' };
+const SETUP_ICON = { off: '–', waiting: '…', running: '⏳', done: '✓', error: '⚠', idle: '–' };
+let setupTimer = null;
+let setupStart = 0;
+
+function duration(seconds) {
+  const s = Math.max(0, Math.round(seconds));
+  return s >= 3600 ? `${Math.floor(s / 3600)} h ${Math.floor(s % 3600 / 60)} min` : s >= 60 ? `${Math.floor(s / 60)} min ${s % 60} s` : `${s} s`;
+}
+
+async function openSetup() {
+  const dialog = $('#setup');
+  if (!dialog.open) dialog.showModal();
+  const info = await api('/api/setup');
+  renderSetupChoice(info);
+}
+
+function renderSetupChoice(info) {
+  clearTimeout(setupTimer);
+  const have = Boolean(info.map.file);
+  const zoom = h('select', { id: 'setup-zoom' }, ...info.map_zooms.map((z) =>
+    h('option', { value: z, textContent: MAP_STEPS[z], selected: z === (have ? 0 : 7) })));
+  const box = (key, label, hint, checked) => h('label', { className: 'setup-opt' },
+    h('input', { type: 'checkbox', value: key, checked }), h('span', {}, label, h('small', { textContent: hint })));
+  const tools = info.tools.map((t) => box(t.key, t.label, t.hint, false));
+  const sources = info.options.map((o) => box(o.key, o.label, o.hint, o.chosen || info.needed));
+  const body = h('div', {},
+    h('p', { textContent: 'Wähle, was OpenRisk offline vorhalten soll. Alles läuft im Hintergrund, du kannst die Karte '
+      + 'währenddessen nutzen. Später lässt sich der Assistent unter Einstellungen erneut öffnen.' }),
+    h('h3', { textContent: 'Offline-Karte' }), have ? h('p', { className: 'muted', textContent: 'Eine Karte ist schon vorhanden.' }) : '', zoom,
+    h('h3', { textContent: 'Einmalige Dateien (dauern länger)' }), ...tools,
+    h('h3', { textContent: 'Laufende Datenquellen' }), ...sources,
+    h('div', { className: 'setup-actions' },
+      h('button', { textContent: 'Nichts laden', onclick: () => submitSetup(info, { zoom: 0, tools: [], sources: [] }) }),
+      h('button', { className: 'primary', textContent: 'Los', onclick: () => submitSetup(info, {
+        zoom: Number(zoom.value),
+        tools: [...body.querySelectorAll('.setup-opt input')].filter((i) => i.checked && info.tools.some((t) => t.key === i.value)).map((i) => i.value),
+        sources: [...body.querySelectorAll('.setup-opt input')].filter((i) => i.checked && info.options.some((o) => o.key === i.value)).map((i) => i.value),
+      }) })));
+  $('#setup-body').replaceChildren(body);
+}
+
+async function submitSetup(info, choice) {
+  setupStart = Date.now();
+  const result = await send('POST', '/api/setup', { map_zoom: choice.zoom, tools: choice.tools, sources: choice.sources });
+  if (result.error) { $('#setup-body').prepend(h('p', { className: 'error', textContent: result.error })); return; }
+  renderSetupProgress(result);
+}
+
+function renderSetupProgress(info) {
+  const rows = [];
+  const row = (icon, label, detail, bar) => rows.push(h('li', {}, h('span', { className: 'setup-icon', textContent: icon }),
+    h('div', {}, h('b', { textContent: label }), h('div', { className: 'muted', textContent: detail }), bar ?? '')));
+  const m = info.map;
+  if (m.state && m.state !== 'idle' && m.kind !== 'terrain') {
+    const pct = m.total ? m.done / m.total : 0;
+    const elapsed = (Date.now() - (setupStart || Date.now())) / 1000;
+    const eta = m.state === 'running' && pct > 0.02 ? ` · noch etwa ${duration(elapsed * (1 - pct) / pct)}` : '';
+    row(SETUP_ICON[m.state === 'done' ? 'done' : m.state === 'running' ? 'running' : 'error'], 'Offline-Karte',
+      m.state === 'running' ? `${m.message || `${Math.round(pct * 100)} %`}${eta}` : m.message,
+      m.state === 'running' ? h('progress', { max: 1, value: pct }) : '');
+  }
+  for (const t of info.tools.filter((x) => x.state !== 'off')) {
+    const secs = t.started ? ((t.finished ?? info.now) - t.started) : 0;
+    row(SETUP_ICON[t.state] ?? '…', t.label, t.state === 'running' ? `läuft seit ${duration(secs)} – ${t.message}` : t.message,
+      t.state === 'running' ? h('progress', {}) : '');
+  }
+  for (const o of info.options.filter((x) => x.chosen)) {
+    row(SETUP_ICON[o.state] ?? '…', o.label, o.state === 'done' ? 'fertig' : o.state === 'error' ? o.message : 'wird geladen …',
+      o.state === 'running' ? h('progress', {}) : '');
+  }
+  const busy = (m.state === 'running') || info.tools.some((t) => ['running', 'waiting'].includes(t.state))
+    || info.options.some((o) => o.chosen && o.state === 'running');
+  $('#setup-body').replaceChildren(h('ul', { className: 'setup-list' }, ...rows),
+    h('p', { className: 'muted', textContent: busy ? 'Du kannst das Fenster schließen – das Laden läuft weiter.'
+      : 'Alles erledigt. Neue Ebenen erscheinen nach dem Laden im Ebenen-Menü.' }),
+    h('div', { className: 'setup-actions' }, h('button', { className: 'primary', textContent: busy ? 'Im Hintergrund weiter' : 'Fertig',
+      onclick: () => $('#setup').close() })));
+  clearTimeout(setupTimer);
+  if ($('#setup').open) setupTimer = setTimeout(async () => {
+    try { renderSetupProgress(await api('/api/setup')); } catch { setupTimer = setTimeout(() => renderSetupProgress(info), 5000); }
+  }, 2000);
+}
+
+async function initSetup() {
+  $('#setup-open').addEventListener('click', () => { $('#settings').close(); openSetup().catch(failed); });
+  $('#setup').addEventListener('close', () => clearTimeout(setupTimer));
+  const info = await api('/api/setup');
+  if (info.needed) openSetup().catch(failed);
 }
 
 main();
