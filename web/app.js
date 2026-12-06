@@ -2364,5 +2364,7 @@ async function initSetup() {
   if (info.needed) openSetup().catch(failed);
 }
 
+// Falls ein Browser die Seite doch verschiebt (Fokus in Dialogen): zurück an den Anfang
+window.addEventListener('scroll', () => { if (window.scrollY || window.scrollX) window.scrollTo(0, 0); });
 main();
 window.openrisk = { state, get map() { return map; }, get film() { return film; } }; // für die Browser-Konsole

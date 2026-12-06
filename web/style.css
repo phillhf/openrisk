@@ -18,6 +18,8 @@
 * { box-sizing: border-box; }
 
 html, body { height: 100%; margin: 0; }
+/* Die Seite selbst darf nie scrollen (sonst rutscht die Kopfzeile aus dem Bild, z. B. wenn ein Dialog Fokus bekommt) */
+html { position: fixed; inset: 0; overflow: hidden; }
 
 body {
   display: grid;
