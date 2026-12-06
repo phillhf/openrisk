@@ -257,6 +257,12 @@ code { background: var(--panel-2); padding: 0 4px; border-radius: 4px; }
   #filters select, #filters input { width: 62%; }
   #status-m { display: block; white-space: normal; }
   body.panel-open #scrim { display: block; position: fixed; inset: 46px 0 0 0; z-index: 5; background: #0006; }
+  /* Fortschrittsfenster als schmale Leiste am unteren Rand statt schwebender Karte */
+  #refresh-panel { left: 0; right: 0; bottom: 0; width: auto; max-height: 38dvh; border-radius: 12px 12px 0 0; border-width: 1px 0 0;
+    padding: 8px 12px calc(8px + env(safe-area-inset-bottom)); font-size: 11px; line-height: 1.35; box-shadow: 0 -6px 20px #000a; }
+  #refresh-panel li { padding: 1px 0; }
+  #refresh-panel button { width: 100%; padding: 8px; }
+  #setup, #settings { width: 100vw; max-width: 100vw; max-height: 100dvh; border-radius: 0; margin: 0; }
 }
 
 /* Ladeanzeige für große Kartenebenen */
