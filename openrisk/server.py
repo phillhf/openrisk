@@ -15,6 +15,8 @@ from pathlib import Path
 import httpx
 
 from starlette.applications import Starlette
+from starlette.middleware import Middleware
+from starlette.middleware.gzip import GZipMiddleware
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
@@ -43,6 +45,23 @@ def cached(request: Request, payload: dict) -> Response:
     if request.headers.get("if-none-match") == tag:
         return Response(status_code=304, headers=headers)
     return Response(body, media_type="application/json", headers=headers)
+
+
+class SelectiveGZip:
+    """Komprimiert nur API und Geodaten und nur für Geräte im Netz (am Gerät selbst lohnt es nicht);
+    Kartenkacheln (PMTiles mit Bereichsanfragen) bleiben unberührt."""
+
+    def __init__(self, app):
+        self.app = app
+        self.gzip = GZipMiddleware(app, minimum_size=1024, compresslevel=4)
+
+    async def __call__(self, scope, receive, send):
+        client = (scope.get("client") or ("",))[0]
+        if (scope["type"] == "http" and scope["path"].startswith(("/api/", "/geo/"))
+                and client not in ("127.0.0.1", "::1")):
+            await self.gzip(scope, receive, send)
+        else:
+            await self.app(scope, receive, send)
 
 
 class Revalidated(StaticFiles):
@@ -109,13 +128,23 @@ def create_app(cfg: dict, collect: bool = True) -> Starlette:
     def events(request: Request) -> JSONResponse:
         hours = min(float(request.query_params.get("hours", 24)), 24 * 365)
         min_severity = int(request.query_params.get("min_severity", 0))
-        at, _ = moment(request)
+        at, historical = moment(request)
         # alles, was im Zeitfenster vor `at` aktiv war: begonnen vor `at`, zuletzt gesehen nach Fensterbeginn
         rows = con().execute(
             f"SELECT {EVENT_FIELDS} FROM events WHERE ts >= ? AND COALESCE(started, ts) <= ? AND severity >= ? "
             "AND category != 'conflict' ORDER BY ts DESC LIMIT ?",
             (at - hours * 3600, at, min_severity, MAX_EVENTS)).fetchall()
-        return cached(request, {"events": [dict(r) for r in rows]})
+        stale = None
+        if not rows and not historical:
+            # Gerät war länger aus: statt einer leeren Liste den letzten gespeicherten Stand zeigen
+            newest = con().execute("SELECT MAX(ts) FROM events WHERE category != 'conflict' AND ts <= ?", (at,)).fetchone()[0]
+            if newest:
+                stale = newest
+                rows = con().execute(
+                    f"SELECT {EVENT_FIELDS} FROM events WHERE ts >= ? AND ts <= ? AND severity >= ? "
+                    "AND category != 'conflict' ORDER BY ts DESC LIMIT ?",
+                    (newest - hours * 3600, newest, min_severity, MAX_EVENTS)).fetchall()
+        return cached(request, {"events": [dict(r) for r in rows], **({"stale": stale} if stale else {})})
 
     def search(request: Request) -> JSONResponse:
         """Volltextsuche über den gesamten gespeicherten Verlauf."""
@@ -643,7 +672,7 @@ def create_app(cfg: dict, collect: bool = True) -> Starlette:
         yield
         await scheduler.stop()
 
-    return Starlette(lifespan=lifespan, routes=[
+    return Starlette(lifespan=lifespan, middleware=[Middleware(SelectiveGZip)], routes=[
         Route("/api/update", update_get),
         Route("/api/update/source", local_only(guarded(update_source)), methods=["POST"]),
         Route("/api/update/install", local_only(guarded(update_install)), methods=["POST"]),

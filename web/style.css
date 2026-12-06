@@ -135,7 +135,7 @@ ul, ol { list-style: none; margin: 0; padding: 0; }
 #brief details > summary h2 { display: inline; }
 #brief details > summary::before { content: '▸ '; color: var(--muted); }
 #brief details[open] > summary::before { content: '▾ '; }
-#brief-text { white-space: pre-wrap; font-size: 13px; line-height: 1.45; max-height: 45vh; overflow-y: auto; margin: 6px 0; }
+#brief-text { white-space: pre-wrap; font-size: 13px; line-height: 1.45; max-height: 28vh; overflow-y: auto; margin: 6px 0; }
 #brief-text:empty { display: none; }
 #brief .search-row { align-items: center; justify-content: space-between; }
 #brief .small { font-size: 11px; margin: 4px 0 0; }
@@ -241,3 +241,16 @@ code { background: var(--panel-2); padding: 0 4px; border-radius: 4px; }
   header { gap: 8px; overflow-x: auto; }
   header h1, #clock, #refresh { display: none; }
 }
+
+/* Ladeanzeige für große Kartenebenen */
+#maploading { position: absolute; left: 50%; bottom: 44px; transform: translateX(-50%); z-index: 5;
+  background: rgba(11, 15, 20, .88); color: #e6edf3; border: 1px solid #2a3542; border-radius: 16px;
+  padding: 6px 14px; font-size: 13px; pointer-events: none; }
+#maploading[hidden] { display: none; }
+
+.linkish { float: right; background: none; border: 0; color: var(--muted); font-size: 11px; cursor: pointer; text-decoration: underline; padding: 0; }
+.linkish:hover { color: var(--text, #e6edf3); }
+
+#stale { position: absolute; left: 50%; top: 10px; transform: translateX(-50%); z-index: 5; background: rgba(11, 15, 20, .88);
+  color: #fbbf24; border: 1px solid #5b4a1a; border-radius: 14px; padding: 4px 12px; font-size: 12px; pointer-events: none; }
+#stale[hidden] { display: none; }

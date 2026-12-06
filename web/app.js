@@ -25,13 +25,13 @@ const LAYERS = {
   bases: { label: 'Militärbasen', color: '#a3e635', ids: ['bases'] },
   barracks: { label: 'Kasernen', color: '#a8a29e', ids: ['bases-barracks'] },
   pipelines: { label: 'Öl-Pipelines', color: '#e879f9', ids: ['pipelines'] },
-  fires: { label: 'Brände vom Satelliten (NASA)', color: '#f97316', ids: ['fires'] },
+  fires: { label: 'Brände vom Satelliten (NASA)', color: '#f97316', ids: ['fires', 'fires-cluster', 'fires-cluster-count'] },
   frontline: { label: 'Frontverlauf Ukraine', color: '#ef4444', ids: ['frontline-fill', 'frontline-line'] },
   nuclear: { label: 'Kernkraftwerke (weltweit)', color: '#facc15', ids: ['nuclear', 'nuclear-label'] },
   radon: { label: 'Radon (BfS)', color: '#f5d90a', ids: ['radon-fill', 'radon-areas-line', 'radon-areas-hit'] },
-  masts: { label: 'Mobilfunkmasten (DE)', color: '#f472b6', ids: ['masts', 'masts-label'] },
-  bunkers: { label: 'Bunker (DE)', color: '#cbd5e1', ids: ['bunkers', 'bunkers-label'] },
-  water: { label: 'Quellen & Wasserstellen (DE)', color: '#60a5fa', ids: ['springs', 'springs-label'] }, // nicht „water“: so heißen die Gewässer der Grundkarte
+  masts: { label: 'Mobilfunkmasten (DE)', color: '#f472b6', ids: ['masts', 'masts-label', 'masts-cluster', 'masts-cluster-count'] },
+  bunkers: { label: 'Bunker (DE)', color: '#cbd5e1', ids: ['bunkers', 'bunkers-label', 'bunkers-cluster', 'bunkers-cluster-count'] },
+  water: { label: 'Quellen & Wasserstellen (DE)', color: '#60a5fa', ids: ['springs', 'springs-label', 'springs-cluster', 'springs-cluster-count'] }, // nicht „water“: so heißen die Gewässer der Grundkarte
   cables: { label: 'Seekabel', color: '#22d3ee', ids: ['cables', 'cables-planned', 'landings'] },
   ixp: { label: 'Internetknoten (IXP)', color: '#facc15', ids: ['ixp', 'ixp-label'] },
   datacenters: { label: 'Rechenzentren', color: '#818cf8', ids: ['datacenters', 'datacenters-label'] },
@@ -59,7 +59,7 @@ const REACTOR_TYPES = { PWR: 'Druckwasserreaktor', BWR: 'Siedewasserreaktor', PH
   HTGR: 'Hochtemperaturreaktor', HWGCR: 'schwerwassermoderiert, gasgekühlt', SGHWR: 'Dampferzeugender Schwerwasserreaktor' };
 const MAST_COLORS = { mobile: '#f472b6', other: '#a78bfa' };
 const BUNKER_COLORS = { intact: '#cbd5e1', lost: '#64748b' };
-const WATER_COLORS = { spring: '#60a5fa', drinking: '#34d399', well: '#a78bfa', other: '#94a3b8' };
+const WATER_COLORS = { spring: '#60a5fa', drinking: '#2dd4bf', well: '#a78bfa', other: '#94a3b8' };
 const WATER_COLOR = ['case', ['==', ['get', 'drinking'], true], WATER_COLORS.drinking,
   ['==', ['get', 'kind'], 'spring'], WATER_COLORS.spring, ['==', ['get', 'kind'], 'water_well'], WATER_COLORS.well,
   WATER_COLORS.other];
@@ -68,7 +68,8 @@ const ACCESS = { no: 'kein Zugang', private: 'privat', yes: 'öffentlich', permi
 // Reihenfolge = Priorität beim Anklicken (oberste Kartenebene zuerst)
 const CLICKABLE = ['track-dots', 'aircraft', 'ships', 'news', 'conflict', 'disaster', 'weather-alert', 'radiation-dot',
   'radiation-value', 'stations-temp', 'stations-dot',
-  'weather-temp', 'ixp', 'landings', 'nuclear', 'fires', 'masts', 'bunkers', 'springs', 'datacenters', 'bases', 'bases-barracks', 'cables',
+  'weather-temp', 'ixp', 'landings', 'nuclear', 'fires-cluster', 'masts-cluster', 'bunkers-cluster', 'springs-cluster',
+  'fires', 'masts', 'bunkers', 'springs', 'datacenters', 'bases', 'bases-barracks', 'cables',
   'cables-planned', 'telecom', 'pipelines', 'frontline-fill', 'nina-areas', 'dwd-warn', 'radon-fill', 'country-hit'];
 // Ebenen aus einmalig geladenen Dateien; sie werden erst beim Einschalten in die Karte geholt
 // Ebene -> [Datei in /geo, Werkzeug zum Erzeugen]; Basen und Kasernen teilen sich eine Datei
@@ -459,9 +460,13 @@ async function addTerrain(files) {
 /** Pipelines und Militärbasen liegen als Datei vor und werden erst beim Einschalten geladen. */
 function addStaticLayer(name) {
   const [file] = STATIC_FILES[name];
+  dormant.delete(file);
   if (map.getSource(file) || !state.status?.[file]) return;
+  watchLoading(file);
   map.addSource(file, { type: 'geojson', data: `/geo/${file}.geojson`, tolerance: 0.6,
     maxzoom: file === 'pipelines' ? 9 : file === 'telecom' ? 12 : 10,
+    // Zehntausende Punkte: in der Übersicht bündeln, einzeln ab Stufe 9 (nur Darstellung, Zoom bleibt frei)
+    ...(CLUSTER_FILES[file] ? { cluster: true, clusterRadius: 48, clusterMaxZoom: 8 } : {}),
     attribution: ATTRIBUTION[file] ?? '© OpenStreetMap' });
   if (file === 'radon') {
     // Gemeinden nach Radon in Wohnräumen eingefärbt; Vorsorgegebiete als gestrichelte Umrisse
@@ -478,16 +483,16 @@ function addStaticLayer(name) {
     // Zehntausende Punkte: klein in der Übersicht, Betreiber bzw. Name erst beim Hineinzoomen
     const color = file === 'masts' ? ['case', ['get', 'mobile'], MAST_COLORS.mobile, MAST_COLORS.other]
       : ['case', ['get', 'lost'], BUNKER_COLORS.lost, BUNKER_COLORS.intact];
-    map.addLayer({ id: file, type: 'circle', source: file,
+    map.addLayer({ id: file, type: 'circle', source: file, filter: UNCLUSTERED,
       paint: { 'circle-color': color, 'circle-stroke-color': '#0b0f14', 'circle-stroke-width': 0.6,
         'circle-radius': ['interpolate', ['linear'], ['zoom'], 4, 1.4, 8, 2.6, 12, 4.5, 15, 6] } }, 'weather-temp');
-    map.addLayer({ id: `${file}-label`, type: 'symbol', source: file, minzoom: 12,
+    map.addLayer({ id: `${file}-label`, type: 'symbol', source: file, minzoom: 12, filter: UNCLUSTERED,
       layout: { 'text-field': ['coalesce', ['get', 'name'], ['get', 'operator'], ''], 'text-font': ['Noto Sans Regular'],
         'text-size': 10, 'text-offset': [0, 0.9], 'text-anchor': 'top', 'text-optional': true },
       paint: { 'text-color': file === 'masts' ? MAST_COLORS.mobile : BUNKER_COLORS.intact,
         'text-halo-color': '#0b0f14', 'text-halo-width': 1.2 } }, 'weather-temp');
   } else if (file === 'fires') {
-    map.addLayer({ id: 'fires', type: 'circle', source: 'fires',
+    map.addLayer({ id: 'fires', type: 'circle', source: 'fires', filter: UNCLUSTERED,
       paint: { 'circle-color': FIRE_COLOR, 'circle-opacity': 0.85,
         'circle-radius': ['interpolate', ['linear'], ['zoom'], 1, ['step', ['get', 'frp'], 0.8, 20, 1.6, 100, 2.6],
           8, ['step', ['get', 'frp'], 2.5, 20, 4, 100, 6], 13, ['step', ['get', 'frp'], 5, 20, 7, 100, 9]] } },
@@ -509,10 +514,10 @@ function addStaticLayer(name) {
         'text-offset': [0, 1], 'text-anchor': 'top', 'text-optional': true },
       paint: { 'text-color': color, 'text-halo-color': '#0b0f14', 'text-halo-width': 1.2 } }, 'weather-temp');
   } else if (file === 'water') {
-    map.addLayer({ id: 'springs', type: 'circle', source: 'water',
+    map.addLayer({ id: 'springs', type: 'circle', source: 'water', filter: UNCLUSTERED,
       paint: { 'circle-color': WATER_COLOR, 'circle-stroke-color': '#0b0f14', 'circle-stroke-width': 0.7,
         'circle-radius': ['interpolate', ['linear'], ['zoom'], 5, 1.4, 9, 2.8, 13, 5, 16, 7] } }, 'weather-temp');
-    map.addLayer({ id: 'springs-label', type: 'symbol', source: 'water', minzoom: 12,
+    map.addLayer({ id: 'springs-label', type: 'symbol', source: 'water', minzoom: 12, filter: UNCLUSTERED,
       layout: { 'text-field': ['coalesce', ['get', 'name'], ''], 'text-font': ['Noto Sans Italic'], 'text-size': 10,
         'text-offset': [0, 0.9], 'text-anchor': 'top', 'text-optional': true },
       paint: { 'text-color': '#7cc4ff', 'text-halo-color': '#0b0f14', 'text-halo-width': 1.2 } }, 'weather-temp');
@@ -566,7 +571,49 @@ function addStaticLayer(name) {
     map.addLayer({ ...base, id: 'bases-barracks', filter: ['==', ['get', 'type'], 'barracks'] }, 'weather-temp');
     applyVisibility(name === 'bases' ? 'barracks' : 'bases'); // die zweite Ebene derselben Datei
   }
+  if (CLUSTER_FILES[file]) addClusterLayers(file, name);
   applyVisibility(name);
+}
+
+const UNCLUSTERED = ['!', ['has', 'point_count']];
+// Datei -> Name der Quelle/Ebene für Bündel
+const CLUSTER_FILES = { masts: 'masts', bunkers: 'bunkers', water: 'springs', fires: 'fires' };
+function addClusterLayers(file, name) {
+  const id = `${CLUSTER_FILES[file]}-cluster`;
+  if (map.getLayer(id)) return;
+  const color = LAYERS[name].color;
+  map.addLayer({ id, type: 'circle', source: file, filter: ['has', 'point_count'],
+    paint: { 'circle-color': color, 'circle-opacity': 0.55, 'circle-stroke-color': color, 'circle-stroke-width': 1,
+      'circle-radius': ['step', ['get', 'point_count'], 8, 100, 11, 1000, 15, 10000, 20] } }, 'weather-temp');
+  map.addLayer({ id: `${id}-count`, type: 'symbol', source: file, filter: ['has', 'point_count'],
+    layout: { 'text-field': ['get', 'point_count_abbreviated'], 'text-font': ['Noto Sans Regular'], 'text-size': 11,
+      'text-allow-overlap': true },
+    paint: { 'text-color': '#ffffff', 'text-halo-color': '#0b0f14', 'text-halo-width': 1.2 } }, 'weather-temp');
+}
+
+/** Ladeanzeige: zeigt, solange große Dateien noch in die Karte kommen. */
+const dormant = new Set(); // zuletzt ausgeschaltete Dateien bleiben (unsichtbar) im Speicher, Wiedereinschalten ist sofort
+const loadingFiles = new Set();
+let loadWatch = false;
+function showLoading() {
+  let el = document.getElementById('maploading');
+  if (!el) { el = h('div', { id: 'maploading', role: 'status' }); document.getElementById('map').append(el); }
+  el.textContent = loadingFiles.size ? `Lade ${[...loadingFiles].map((f) => LAYERS[f]?.label ?? f).join(', ')} …` : '';
+  el.hidden = !loadingFiles.size;
+}
+function watchLoading(file) {
+  const layerName = Object.keys(STATIC_FILES).find((n) => STATIC_FILES[n][0] === file && state.visible[n]);
+  loadingFiles.add(layerName ?? file);
+  showLoading();
+  if (loadWatch) return;
+  loadWatch = true;
+  const done = (e) => {
+    if (!e.sourceId || (e.type === 'sourcedata' && !e.isSourceLoaded)) return;
+    for (const n of [...loadingFiles]) if ((STATIC_FILES[n]?.[0] ?? n) === e.sourceId) loadingFiles.delete(n);
+    showLoading();
+  };
+  map.on('sourcedata', done);
+  map.on('error', done);
 }
 
 /** Warngebiete des DWD als Flächen; die Datei legt der Sammler beim ersten Abruf an. */
@@ -605,6 +652,15 @@ function dropStaticLayer(name) {
   const [file] = STATIC_FILES[name];
   const sharing = Object.keys(STATIC_FILES).filter((other) => STATIC_FILES[other][0] === file);
   if (!map.getSource(file) || sharing.some((other) => state.visible[other])) return;
+  loadingFiles.delete(name); showLoading();
+  dormant.add(file);
+  while (dormant.size > DORMANT_MAX) removeStaticFile(dormant.values().next().value);
+}
+const DORMANT_MAX = 2;
+function removeStaticFile(file) {
+  dormant.delete(file);
+  if (!map.getSource(file)) return;
+  const sharing = Object.keys(STATIC_FILES).filter((other) => STATIC_FILES[other][0] === file);
   const sources = new Set([file]);
   for (const other of sharing) {
     for (const id of LAYERS[other].ids.filter((layer) => map.getLayer(layer))) {
@@ -801,6 +857,11 @@ async function onMapClick(e) {
     }
   }
   if (!feature) { popup.remove(); return; }
+  if (feature.layer.id.endsWith('-cluster')) { // Bündel: hineinzoomen bis zu den Einzelpunkten
+    const zoom = await map.getSource(feature.source).getClusterExpansionZoom(feature.properties.cluster_id);
+    map.easeTo({ center: feature.geometry.coordinates, zoom: Math.min(zoom + 0.5, 17) });
+    return;
+  }
   let p = feature.properties; // bei mehreren Treffern am selben Punkt ggf. ersetzt (Internetknoten)
   const at = feature.geometry.type === 'Point' ? feature.geometry.coordinates : e.lngLat;
 
@@ -1437,6 +1498,13 @@ async function loadRisk() {
   renderRisk();
 }
 
+/** Hinweis, wenn die Meldungen älter sind als das gewählte Zeitfenster (Gerät war länger aus). */
+function showStale(ts) {
+  let el = document.getElementById('stale');
+  if (!el) { el = h('div', { id: 'stale', role: 'status' }); document.getElementById('map').append(el); }
+  el.hidden = !ts;
+  if (ts) el.textContent = `Letzter gespeicherter Stand: ${dateTime(ts)}`;
+}
 async function loadEvents() {
   // Meldungen speisen Karte und Lageliste von Nachrichten, Katastrophen und Wetter
   if (!['news', 'disaster', 'weather'].some((name) => state.visible[name])) {
@@ -1448,6 +1516,7 @@ async function loadEvents() {
     `/api/events?hours=${state.hours}&min_severity=${state.minSeverity}${atQuery()}`);
   if (!events) return;
   // Warnungen, die seit Tagen gelten, stehen nach ihrem Beginn in der Liste - nicht nach dem letzten Abruf
+  showStale(events.stale);
   state.events = events.events.map((ev) => ({ ...ev, since: ev.started ?? ev.ts })).sort((a, b) => b.since - a.since);
   index();
 
@@ -1597,6 +1666,16 @@ const LOADERS = {
 };
 
 /** KI-Lagebericht (optional): nur sichtbar, wenn unter Einstellungen ein KI-Dienst eingerichtet ist. */
+/** Einfaches Markdown des Modells (Überschriften, Listen, **fett**) als Textknoten – ohne HTML einzuschleusen. */
+function markdownLines(text) {
+  return text.split('\n').flatMap((raw) => {
+    const heading = /^\s*#{1,6}\s/.test(raw);
+    const line = raw.replace(/^\s*#{1,6}\s*/, '').replace(/^\s*[-*]\s+/, '• ');
+    const parts = line.split(/\*\*(.+?)\*\*/g)
+      .map((part, i) => (i % 2 || heading ? h('strong', { textContent: part }) : document.createTextNode(part)));
+    return [...parts, document.createTextNode('\n')];
+  });
+}
 let briefTimer = null;
 async function loadBrief() {
   const b = await api('/api/brief');
@@ -1609,7 +1688,7 @@ async function loadBrief() {
   $('#brief-meta').textContent = running ? `Das Modell schreibt – je nach Rechner einige Sekunden bis Minuten.`
     : b.state === 'error' ? `Fehler: ${b.error}`
     : b.last ? `${dateTime(b.last.created)} · ${b.last.model}` : 'Noch kein Bericht.';
-  $('#brief-text').textContent = b.last?.text ?? '';
+  $('#brief-text').replaceChildren(...markdownLines(b.last?.text ?? ''));
   clearTimeout(briefTimer);
   if (running) briefTimer = setTimeout(() => loadBrief().catch(failed), 3000);
 }
@@ -2105,6 +2184,10 @@ async function main() {
     every(900, loadConflicts), every(300, loadFilm), every(1800, loadWind)]);
   every(60, loadStatus);
   loadBrief().catch(failed);
+  $('#layers-off').addEventListener('click', () => {
+    for (const name of Object.keys(LAYERS)) if (state.visible[name]) { state.visible[name] = false; applyVisibility(name); }
+    persist(); renderLegend(); renderFeed(); renderLayers();
+  });
   $('#brief-make').addEventListener('click', async () => {
     const result = await send('POST', '/api/brief');
     if (result.error) $('#brief-meta').textContent = result.error;

@@ -45,7 +45,7 @@
 
   <aside id="left">
     <section>
-      <h2>Ebenen</h2>
+      <h2>Ebenen <button id="layers-off" class="linkish" title="Alle Ebenen ausschalten">alle aus</button></h2>
       <ul id="layers"></ul>
       <div class="legend">
         <span>Stufe:</span>
@@ -54,6 +54,10 @@
         <i style="background:var(--sev3)"></i>hoch
         <i style="background:var(--sev4)"></i>kritisch
       </div>
+    </section>
+    <section>
+      <h2>Symbole</h2>
+      <ul id="legend"></ul>
     </section>
     <section>
       <h2>Flug- oder Schiffssuche</h2>
@@ -66,10 +70,6 @@
       </div>
       <ul id="vresults"></ul>
       <button id="track-clear" hidden>Spur ausblenden</button>
-    </section>
-    <section>
-      <h2>Symbole</h2>
-      <ul id="legend"></ul>
     </section>
     <section>
       <h2>Risiko-Index <small>letzte 7 Tage</small></h2>
