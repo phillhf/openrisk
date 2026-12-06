@@ -14,6 +14,7 @@ import android.util.Log;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.FrameLayout;
 import android.widget.TextView;
 
 import com.chaquo.python.PyObject;
@@ -35,14 +36,21 @@ public class MainActivity extends Activity {
     private static boolean serverStarted = false;
     private WebView web;
     private TextView status;
+    private FrameLayout root;
 
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        // Android 15 zeichnet Apps unter die Systemleisten: der Inhalt bekommt deren Abstand als Rand
+        root = new FrameLayout(this);
+        root.setFitsSystemWindows(true);
+        root.setBackgroundColor(0xFF0B0F14);
+        setContentView(root);
         status = new TextView(this);
         status.setText("OpenRisk startet …");
+        status.setTextColor(0xFFDBE4EE);
         status.setPadding(48, 96, 48, 48);
-        setContentView(status);
+        root.addView(status);
         new Thread(this::boot, "openrisk-boot").start();
     }
 
@@ -89,7 +97,9 @@ public class MainActivity extends Activity {
         s.setDomStorageEnabled(true);
         web.setWebViewClient(new WebViewClient());
         web.addJavascriptInterface(new Bridge(), "OpenRiskApp");
-        setContentView(web);
+        root.removeAllViews();
+        root.addView(web, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        web.setBackgroundColor(0xFF0B0F14);
         web.loadUrl("http://127.0.0.1:" + PORT + "/");
     }
 

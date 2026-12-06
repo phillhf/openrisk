@@ -275,3 +275,7 @@ code { background: var(--panel-2); padding: 0 4px; border-radius: 4px; }
 #refresh-panel ul { list-style: none; margin: 0 0 8px; padding: 0; }
 #refresh-panel li.error { color: #fbbf24; }
 #refresh-panel li.waiting { color: var(--muted); }
+
+/* Einrichtung und Dialoge: auf dem Handy nie höher als der Bildschirm, Knöpfe bleiben erreichbar */
+#setup, #settings { max-height: 94dvh; overflow-y: auto; }
+#setup .setup-actions { position: sticky; bottom: 0; background: var(--panel); padding: 10px 0 4px; margin-top: 12px; }
