@@ -2241,6 +2241,7 @@ async function main() {
 // ------------------------------------------------- Aktualisieren auf Knopfdruck (Betriebsart ohne Dauer-Takt)
 let refreshTimer = null;
 async function startRefresh() {
+  state.refreshReloaded = false;
   const job = await send('POST', '/api/refresh');
   if (job.error) { failed(new Error(job.error)); return; }
   showRefresh(job.job);
@@ -2250,7 +2251,7 @@ async function pollRefresh() {
   clearTimeout(refreshTimer);
   const job = await api('/api/refresh');
   showRefresh(job);
-  if (job.state === 'running') { refreshTimer = setTimeout(() => pollRefresh().catch(failed), 1500); return; }
+  if (job.state === 'running' || job.heavy_running) { if (job.state !== 'running' && !state.refreshReloaded) { state.refreshReloaded = true; await loadStatus(); forgetSeen(); reloadAll(); } refreshTimer = setTimeout(() => pollRefresh().catch(failed), 1500); return; }
   await loadStatus();
   forgetSeen();
   reloadAll();
@@ -2259,18 +2260,28 @@ async function pollRefresh() {
 function showRefresh(job) {
   let panel = document.getElementById('refresh-panel');
   if (!panel) { panel = h('div', { id: 'refresh-panel', role: 'status' }); document.body.append(panel); }
-  const items = Object.entries(job.items ?? {});
+  const heavy = new Set(job.heavy ?? []);
+  const all = Object.entries(job.items ?? {});
+  const items = all.filter(([n]) => !heavy.has(n)), big = all.filter(([n]) => heavy.has(n));
   const done = items.filter(([, i]) => ['ok', 'error'].includes(i.state)).length;
   const failedCount = items.filter(([, i]) => i.state === 'error').length;
-  state.refreshDone = job.state === 'done';
+  state.refreshDone = job.state === 'done' && !job.heavy_running;
+  const row = ([name, i]) => {
+    const secs = i.state === 'running' && i.started ? ` · seit ${duration(Date.now() / 1000 - i.started)}` : '';
+    return h('li', { className: i.state },
+      h('span', { textContent: { waiting: '…', running: '⏳', ok: '✓', error: '⚠' }[i.state] }),
+      ` ${SOURCE_LABEL[name] ?? name}${secs}${i.state === 'error' ? ` – ${i.message}` : ''}`);
+  };
+  const bigDone = big.filter(([, i]) => ['ok', 'error'].includes(i.state)).length;
   panel.hidden = false;
   panel.replaceChildren(
     h('b', { textContent: job.state === 'running' ? `Aktualisiere … ${done} von ${items.length}`
       : `Aktualisiert: ${done - failedCount} von ${items.length}${failedCount ? `, ${failedCount} ohne Verbindung/Fehler` : ''}` }),
     h('progress', { max: Math.max(1, items.length), value: done }),
-    h('ul', {}, ...items.map(([name, i]) => h('li', { className: i.state },
-      h('span', { textContent: { waiting: '…', running: '⏳', ok: '✓', error: '⚠' }[i.state] }),
-      ` ${SOURCE_LABEL[name] ?? name}${i.state === 'error' ? ` – ${i.message}` : ''}`))),
+    h('ul', {}, ...items.map(row)),
+    ...(big.length ? [h('b', { textContent: `Große Einmal-Downloads (${bigDone} von ${big.length}) – die Karte ist schon nutzbar` }),
+      h('p', { className: 'muted', textContent: 'Diese Daten werden einmalig geladen und danach nur noch selten erneuert. Das kann je nach Verbindung viele Minuten dauern; du kannst die App solange benutzen.' }),
+      h('ul', {}, ...big.map(row))] : []),
     h('button', { textContent: 'Schließen', onclick: () => { panel.hidden = true; } }));
 }
 

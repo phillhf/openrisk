@@ -66,7 +66,7 @@ class Scheduler:
     def refresh_all(self, only: list[str] | None = None) -> dict:
         """Alle gewählten Quellen einmal abrufen (im Hintergrund); Zustand je Quelle in self.job."""
         with self._job_lock:
-            if self.job["state"] == "running":
+            if self.job["state"] == "running" or self.job.get("heavy_running"):
                 return self.job
             names = [n for n in self.enabled() if not only or n in only]
             if not only:  # seltene, große Abrufe nur, wenn sie fällig sind (oder noch nie liefen)
@@ -77,6 +77,7 @@ class Scheduler:
                         names.remove(n)
             names.sort(key=lambda n: (n in settings.SETUP_SOURCES, n == "cityinfo"))  # leichte zuerst, Ortsverzeichnis vor Stadtinfos
             self.job = {"state": "running", "started": time.time(), "finished": None,
+                        "heavy": [n for n in names if n in settings.SETUP_SOURCES], "heavy_running": False,
                         "items": {n: {"state": "waiting", "message": ""} for n in names}}
             threading.Thread(target=self._run_job, args=(names,), daemon=True).start()
             return self.job
@@ -87,6 +88,7 @@ class Scheduler:
         def one(name: str) -> None:
             item = self.job["items"][name]
             item["state"] = "running"
+            item["started"] = time.time()
             ok, message = run_once(name, self.cfg, self.geo, self.db_path)
             item.update(state="ok" if ok else "error", message=message)
 
@@ -94,9 +96,11 @@ class Scheduler:
         heavy = [n for n in names if n in settings.SETUP_SOURCES]
         with ThreadPoolExecutor(4) as pool:
             list(pool.map(one, light))
+        # Die Aktualisierung gilt nach den leichten Quellen als fertig; große Downloads laufen danach weiter
+        self.job.update(state="done", finished=time.time(), heavy_running=bool(heavy))
         for n in heavy:
             one(n)
-        self.job.update(state="done", finished=time.time())
+        self.job["heavy_running"] = False
 
     def skipped(self) -> set[str]:
         """Vom Nutzer abgewählte Quellen; vor Abschluss des Einrichtungsassistenten ruhen alle großen Abrufe."""
