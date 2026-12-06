@@ -34,11 +34,13 @@ BUNKER_TYPES = {
 
 def _overpass(http, query: str, out: str = "tags center") -> list[dict]:
     """Abfrage mit Ausweichservern - die öffentlichen Server sind oft ausgelastet (429/504)."""
-    error = ""
+    error, deadline = "", time.time() + 420  # je Ebene höchstens ca. 7 Minuten, dann gilt sie als nicht erreichbar
     for attempt, server in enumerate(SERVERS * 2):
+        if time.time() > deadline:
+            break
         try:
-            r = http.post(server, data={"data": f"[out:json][timeout:300];{AREA}{query}out {out};"},
-                          timeout=330)
+            r = http.post(server, data={"data": f"[out:json][timeout:150];{AREA}{query}out {out};"},
+                          timeout=httpx.Timeout(160, connect=20))
             if r.status_code == 200:
                 data = r.json()
                 if "error" not in data.get("remark", "").lower():
@@ -48,7 +50,7 @@ def _overpass(http, query: str, out: str = "tags center") -> list[dict]:
                 error = f"HTTP {r.status_code}"
         except (httpx.TransportError, ValueError) as e:
             error = type(e).__name__
-        time.sleep(10 * (attempt + 1))
+        time.sleep(4 * (attempt + 1))
     raise RuntimeError(f"Overpass nicht erreichbar ({error})")
 
 
