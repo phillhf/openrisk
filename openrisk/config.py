@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 import copy
+import os
 import tomllib
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+# Auf Android liegen Oberfläche und Daten im App-Ordner, nicht neben dem Programmcode
+ROOT = Path(os.environ.get("OPENRISK_ROOT") or Path(__file__).resolve().parent.parent)
 
 DEFAULTS: dict = {
     "server": {"host": "127.0.0.1", "port": 8642},
