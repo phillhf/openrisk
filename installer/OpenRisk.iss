@@ -4,8 +4,7 @@
 ; Das Setup ist die Oberfläche; die eigentliche Arbeit (Python prüfen, Python-Umgebung, Abhängigkeiten,
 ; Bibliotheken, Offline-Karte, Startdatei) erledigt install.ps1 unsichtbar im Hintergrund.
 ; Ohne Administratorrechte. Stilles Setup:  OpenRisk-Setup-x.y.z.exe /VERYSILENT [/DIR="D:\OpenRisk"] [/PORT=8642]
-;   [/MAPZOOM=7] [/PYTHON=1 (fehlendes Python über winget installieren)] [/NODESKTOP=1] [/AUTOSTART=1]
-;   [/NOPIPELINES=1] [/NOBASES=1]
+;   [/PYTHON=1 (fehlendes Python über winget installieren)] [/NODESKTOP=1] [/AUTOSTART=1]
 
 #ifndef AppVersion
   #define AppVersion "0.0.0"
@@ -73,15 +72,11 @@ Filename: "{app}\OpenRisk.bat"; WorkingDir: "{app}"; Description: "OpenRisk jetz
 var
   Found, OldDir, OldVersion, OldPort, HaveMap, Python, PyVersion, Winget, OldDesktop, OldAutostart: String;
   PortPage: TInputQueryWizardPage;
-  MapPage: TInputOptionWizardPage;
   OptPage: TInputOptionWizardPage;
   ProgressPage: TOutputMarqueeProgressWizardPage;
   Ok: Boolean;
   LogFile: String;
-  OptDesktop, OptAutostart, OptPipelines, OptBases, OptPython: Integer;
-
-const
-  MapZooms = '0,5,6,7,8,9,10';
+  OptDesktop, OptAutostart, OptPython: Integer;
 
 function PowerShellExe(): String;
 begin
@@ -162,7 +157,6 @@ end;
 procedure InitializeWizard;
 var
   T: String;
-  Zoom: Integer;
 begin
   if IsUpdate() then
   begin
@@ -184,37 +178,14 @@ begin
   if OldPort <> '' then PortPage.Values[0] := OldPort else PortPage.Values[0] := '8642';
   if ExpandConstant('{param:PORT|}') <> '' then PortPage.Values[0] := ExpandConstant('{param:PORT|}');
 
-  MapPage := CreateInputOptionPage(PortPage.ID, 'Offline-Karte', 'Wie genau soll die Weltkarte offline vorliegen?',
-    'Später jederzeit unter Einstellungen änderbar – dort lassen sich auch einzelne Länder in voller Detailstufe laden.',
-    True, False);
-  MapPage.Add('Keine Karte jetzt laden (nur Länderumrisse; vorhandene Karte bleibt)');
-  MapPage.Add('Stufe 5 – Länder, Großstädte (15 MB)');
-  MapPage.Add('Stufe 6 – Regionen, Fernstraßen (45 MB)');
-  MapPage.Add('Stufe 7 – mittlere Städte (190 MB, empfohlen)');
-  MapPage.Add('Stufe 8 – Kleinstädte, Landstraßen (560 MB)');
-  MapPage.Add('Stufe 9 – Ortsteile (1,6 GB)');
-  MapPage.Add('Stufe 10 – Stadtstraßen grob (3,8 GB)');
-  if HaveMap = '1' then MapPage.SelectedValueIndex := 0 else MapPage.SelectedValueIndex := 3;
-  Zoom := StrToIntDef(ExpandConstant('{param:MAPZOOM|-1}'), -1);
-  case Zoom of
-    0: MapPage.SelectedValueIndex := 0;
-    5, 6, 7, 8, 9, 10: MapPage.SelectedValueIndex := Zoom - 4;
-  end;
-
-  OptPage := CreateInputOptionPage(MapPage.ID, 'Optionen', 'Was soll das Setup zusätzlich einrichten?', '', False, False);
+  OptPage := CreateInputOptionPage(PortPage.ID, 'Optionen', 'Was soll das Setup zusätzlich einrichten?', '', False, False);
   OptDesktop := OptPage.Add('Verknüpfung „OpenRisk“ auf dem Desktop');
   OptAutostart := OptPage.Add('OpenRisk beim Anmelden automatisch starten');
-  OptPipelines := OptPage.Add('Öl-Pipelines jetzt laden (OpenStreetMap, 10–20 Minuten)');
-  OptBases := OptPage.Add('Militärbasen jetzt laden (OpenStreetMap, 10–20 Minuten)');
   // bei einem Update übernehmen, was schon eingerichtet war
   OptPage.Values[OptDesktop] := not IsUpdate() or (OldDesktop = '1');
   OptPage.Values[OptAutostart] := IsUpdate() and (OldAutostart = '1');
-  OptPage.Values[OptPipelines] := not IsUpdate();
-  OptPage.Values[OptBases] := not IsUpdate();
   if ExpandConstant('{param:NODESKTOP|0}') = '1' then OptPage.Values[OptDesktop] := False;
   if ExpandConstant('{param:AUTOSTART|0}') = '1' then OptPage.Values[OptAutostart] := True;
-  if ExpandConstant('{param:NOPIPELINES|0}') = '1' then OptPage.Values[OptPipelines] := False;
-  if ExpandConstant('{param:NOBASES|0}') = '1' then OptPage.Values[OptBases] := False;
   OptPython := -1;
   if Python = '' then
   begin
@@ -269,17 +240,6 @@ begin
   if B then Result := 'ja' else Result := 'nein';
 end;
 
-function MapZoom(): String;
-var
-  I, N: Integer;
-  S: String;
-begin
-  S := MapZooms + ',';
-  N := MapPage.SelectedValueIndex;
-  for I := 1 to N do S := Copy(S, Pos(',', S) + 1, Length(S));
-  Result := Copy(S, 1, Pos(',', S) - 1);
-end;
-
 function UpdateReadyMemo(Space, NewLine, MemoUserInfoInfo, MemoDirInfo, MemoTypeInfo,
   MemoComponentsInfo, MemoGroupInfo, MemoTasksInfo: String): String;
 begin
@@ -289,12 +249,10 @@ begin
     Result := 'Vorgang:' + NewLine + Space + 'Neuinstallation von OpenRisk {#AppVersion}';
   Result := Result + NewLine + NewLine + 'Ordner:' + NewLine + Space + WizardForm.DirEdit.Text +
     NewLine + NewLine + 'Adresse:' + NewLine + Space + 'http://localhost:' + Trim(PortPage.Values[0]) +
-    NewLine + NewLine + 'Offline-Karte:' + NewLine + Space + MapPage.CheckListBox.ItemCaption[MapPage.SelectedValueIndex] +
     NewLine + NewLine + 'Optionen:' + NewLine +
     Space + 'Desktop-Verknüpfung: ' + YesNo(OptPage.Values[OptDesktop]) + NewLine +
     Space + 'Automatisch starten: ' + YesNo(OptPage.Values[OptAutostart]) + NewLine +
-    Space + 'Öl-Pipelines laden: ' + YesNo(OptPage.Values[OptPipelines]) + NewLine +
-    Space + 'Militärbasen laden: ' + YesNo(OptPage.Values[OptBases]);
+    Space + 'Karten und weitere Daten: nach der Installation unter Einstellungen laden';
   if OptPython >= 0 then Result := Result + NewLine + Space + 'Python installieren: ' + YesNo(OptPage.Values[OptPython])
   else Result := Result + NewLine + NewLine + 'Python:' + NewLine + Space + PyVersion + ' (' + Python + ')';
 end;
@@ -345,10 +303,8 @@ begin
   Prog := ExpandConstant('{tmp}\schritt.txt');
   // Desktop- und Autostart-Verknüpfungen legt das Setup selbst an (und entfernt sie bei der Deinstallation)
   Args := '-NoProfile -ExecutionPolicy Bypass -File "' + ExpandConstant('{tmp}\pkg\install.ps1') + '" -Unattended -NoShortcut' +
-    ' -InstallDir "' + WizardForm.DirEdit.Text + '" -Port ' + Trim(PortPage.Values[0]) + ' -MapZoom ' + MapZoom() +
+    ' -InstallDir "' + WizardForm.DirEdit.Text + '" -Port ' + Trim(PortPage.Values[0]) + ' -MapZoom 0 -NoPipelines -NoBases' +
     ' -ProgressFile "' + Prog + '"';
-  if not OptPage.Values[OptPipelines] then Args := Args + ' -NoPipelines';
-  if not OptPage.Values[OptBases] then Args := Args + ' -NoBases';
   if (OptPython >= 0) and OptPage.Values[OptPython] then Args := Args + ' -AllowPythonInstall';
 
   ProgressPage.SetText('Wird vorbereitet …', '');
