@@ -2075,13 +2075,53 @@ function bindControls() {
     await send('POST', '/api/refresh');
     setTimeout(() => { loadStatus(); reloadAll(); }, 6000);
   });
+  // Seitenleisten und Filter: auf dem Handy immer nur eines offen; Antippen der Karte oder Wischen schließt es
+  const narrow = () => innerWidth <= 1000;
+  const syncPanels = () => {
+    const b = document.body;
+    b.classList.toggle('panel-open', narrow() && (!b.classList.contains('hide-left') || !b.classList.contains('hide-right')
+      || b.classList.contains('show-filters')));
+    setTimeout(() => map?.resize(), 0);
+  };
+  const closePanels = () => {
+    document.body.classList.add('hide-left', 'hide-right');
+    document.body.classList.remove('show-filters');
+    syncPanels();
+  };
   for (const side of ['left', 'right']) {
     $(`#toggle-${side}`).addEventListener('click', () => {
-      document.body.classList.toggle(`hide-${side}`);
-      setTimeout(() => map.resize(), 0);
+      const wasHidden = document.body.classList.contains(`hide-${side}`);
+      if (narrow()) closePanels();
+      document.body.classList.toggle(`hide-${side}`, !wasHidden);
+      syncPanels();
     });
   }
-  if (innerWidth <= 1000) document.body.classList.add('hide-left', 'hide-right');
+  $('#toggle-filters').addEventListener('click', () => {
+    const open = !document.body.classList.contains('show-filters');
+    closePanels();
+    document.body.classList.toggle('show-filters', open);
+    syncPanels();
+  });
+  $('#scrim').addEventListener('click', closePanels);
+  $('#scrim').addEventListener('touchstart', closePanels, { passive: true });
+  let swipe = null;
+  for (const [id, dir] of [['left', -1], ['right', 1]]) {
+    const el = document.getElementById(id);
+    el.addEventListener('touchstart', (e) => { swipe = { x: e.touches[0].clientX, y: e.touches[0].clientY }; }, { passive: true });
+    el.addEventListener('touchend', (e) => {
+      if (!swipe) return;
+      const dx = e.changedTouches[0].clientX - swipe.x;
+      const dy = e.changedTouches[0].clientY - swipe.y;
+      swipe = null;
+      if (narrow() && dx * dir > 60 && Math.abs(dx) > 2 * Math.abs(dy)) closePanels();
+    }, { passive: true });
+  }
+  // Ort gewählt oder Filter geändert: Auswahl schließt sich von selbst
+  for (const id of ['hours', 'min-severity']) $(`#${id}`).addEventListener('change', () => { if (narrow()) closePanels(); });
+  new MutationObserver(() => { $('#status-m').textContent = $('#status').textContent; })
+    .observe($('#status'), { childList: true, characterData: true, subtree: true });
+  $('#status-m').textContent = $('#status').textContent;
+  if (narrow()) document.body.classList.add('hide-left', 'hide-right');
   const tick = () => {
     $('#clock').textContent = `${new Date().toLocaleTimeString('de-DE', { timeZone: 'UTC', hour: '2-digit', minute: '2-digit' })} UTC`;
   };

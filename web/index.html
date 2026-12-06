@@ -14,6 +14,8 @@
     <h1>Open<span>Risk</span></h1>
     <input id="place" type="search" placeholder="Ort suchen …" autocomplete="off" spellcheck="false"
       aria-label="Ort suchen" title="Ort, Stadt oder Land suchen und hinspringen">
+    <button id="toggle-filters" class="icon" title="Filter: Zeitraum, Stufe, Rückblick" aria-label="Filter">⏷</button>
+    <div id="filters">
     <label>Zeitraum
       <select id="hours">
         <option value="6">6 Stunden</option>
@@ -35,13 +37,17 @@
       <input id="at" type="datetime-local">
     </label>
     <button id="live" hidden>Zurück zu Live</button>
+    <div id="status-m" class="pill"></div>
+    </div>
     <div class="spacer"></div>
     <div id="status" class="pill" title="Verbindungsstatus der Sammler">…</div>
-    <button id="refresh" title="Alle Quellen jetzt abrufen">Aktualisieren</button>
+    <button id="refresh" title="Alle Quellen jetzt abrufen"><span class="long">Aktualisieren</span><span class="short" aria-label="Aktualisieren">⟳</span></button>
     <button id="open-settings" class="icon" title="Einstellungen" aria-label="Einstellungen">⚙</button>
     <div id="clock"></div>
     <button id="toggle-right" class="icon" title="Lage ein-/ausblenden" aria-label="Lage ein-/ausblenden">☰</button>
   </header>
+
+  <div id="scrim" hidden></div>
 
   <aside id="left">
     <section>

@@ -234,14 +234,29 @@ code { background: var(--panel-2); padding: 0 4px; border-radius: 4px; }
 .popup .item { padding: 6px 0 6px 8px; border-left: 3px solid var(--sev0); margin-top: 6px; }
 .badge { display: inline-block; padding: 0 6px; border-radius: 4px; font-size: 11px; color: #0b0f14; font-weight: 600; margin-right: 6px; }
 
-/* schmale Bildschirme (z. B. 7"-Display am Pi): Seitenleisten überlagern die Karte */
+#filters { display: contents; }
+#toggle-filters, #status-m, #scrim, #refresh .short { display: none; }
+
+/* schmale Bildschirme (Handy, 7"-Display am Pi): Seitenleisten überlagern die Karte, Filter klappen unter der Kopfzeile auf */
 @media (max-width: 1000px) {
   body { grid-template-columns: 0 1fr 0; }
-  aside { position: fixed; top: 46px; bottom: 0; z-index: 5; width: min(320px, 88vw); }
+  aside { position: fixed; top: 46px; bottom: 0; z-index: 6; width: min(320px, 88vw); overflow-x: hidden; overscroll-behavior: contain; }
   #left { left: 0; }
   #right { right: 0; }
-  header { gap: 8px; overflow-x: auto; }
-  header h1, #clock, #refresh { display: none; }
+  header { gap: 6px; overflow: visible; }
+  header h1, #clock, #status, .spacer { display: none; }
+  header button { min-width: 40px; }
+  #place { flex: 1; width: auto; min-width: 0; }
+  #refresh .long { display: none; }
+  #refresh .short { display: inline; font-size: 18px; }
+  #toggle-filters { display: inline-flex; justify-content: center; }
+  #filters { display: none; position: fixed; top: 46px; left: 0; right: 0; z-index: 7; flex-direction: column; align-items: stretch;
+    gap: 10px; padding: 12px; background: var(--panel); border-bottom: 1px solid var(--line); box-shadow: 0 8px 24px #000a; }
+  body.show-filters #filters { display: flex; }
+  #filters label { justify-content: space-between; font-size: 13px; }
+  #filters select, #filters input { width: 62%; }
+  #status-m { display: block; white-space: normal; }
+  body.panel-open #scrim { display: block; position: fixed; inset: 46px 0 0 0; z-index: 5; background: #0006; }
 }
 
 /* Ladeanzeige für große Kartenebenen */
