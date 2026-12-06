@@ -13,7 +13,8 @@ android {
         targetSdk = 35
         // Jeder CI-Lauf bekommt eine höhere Nummer, damit Android das Update annimmt
         versionCode = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
-        versionName = "0.1.0"
+        // gleiche Versionsnummer wie OpenRisk selbst (openrisk/__init__.py)
+        versionName = Regex("__version__ = \"([^\"]+)\"").find(file("../../openrisk/__init__.py").readText())!!.groupValues[1]
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
     }
 
@@ -24,6 +25,14 @@ android {
             storePassword = "android"
             keyAlias = "androiddebugkey"
             keyPassword = "android"
+        }
+    }
+
+    buildTypes {
+        release {
+            // Testversion zum Installieren per APK: mit dem Debug-Schlüssel signiert (kein Play-Store-Schlüssel)
+            signingConfig = signingConfigs.getByName("debug")
+            isMinifyEnabled = false
         }
     }
 

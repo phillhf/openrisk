@@ -21,10 +21,14 @@ if [ "$ok" = 1 ]; then
   curl -sf -X POST -H "X-OpenRisk: 1" http://127.0.0.1:8642/api/refresh > /dev/null || { echo "Aktualisieren startet nicht"; exit 1; }
   done_state=0
   for i in $(seq 1 90); do
-    curl -sf http://127.0.0.1:8642/api/refresh > ergebnisse/refresh.json
-    grep -q '"state":"done"' ergebnisse/refresh.json && { done_state=1; break; }
+    code=$(curl -s -m 10 -o ergebnisse/refresh.tmp -w '%{http_code}' http://127.0.0.1:8642/api/refresh)
+    echo "$i: HTTP $code" >> ergebnisse/refresh-verlauf.txt
+    [ "$code" = 200 ] && cp ergebnisse/refresh.tmp ergebnisse/refresh.json
+    grep -q '"state":"done"' ergebnisse/refresh.json 2>/dev/null && { done_state=1; break; }
     sleep 2
   done
+  adb logcat -d | grep -i "python\|openrisk\|Traceback" | tail -80 > ergebnisse/logcat-python.txt
+  tail -15 ergebnisse/refresh-verlauf.txt
   python3 - <<'PY'
 import json
 j = json.load(open("ergebnisse/refresh.json"))

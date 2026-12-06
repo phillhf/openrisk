@@ -2328,12 +2328,31 @@ async function initNotify() {
   const current = (await api('/api/map')).settings;
   $('#notify-on').checked = current.notify_enabled;
   $('#notify-min').value = String(current.notify_min);
-  const save = async () => {
-    await send('POST', '/api/settings', { notify_enabled: $('#notify-on').checked, notify_min: Number($('#notify-min').value) });
+  $('#notify-radius').value = String(current.notify_radius);
+  $('#notify-place').value = current.notify_name;
+  const save = async (place) => {
+    await send('POST', '/api/settings', { notify_enabled: $('#notify-on').checked, notify_min: Number($('#notify-min').value),
+      notify_radius: Number($('#notify-radius').value), ...(place ? { notify_name: place.name, notify_lat: place.lat, notify_lon: place.lon } : {}) });
     window.OpenRiskApp.setNotifications($('#notify-on').checked);
   };
   $('#notify-on').addEventListener('change', () => save().catch(failed));
   $('#notify-min').addEventListener('change', () => save().catch(failed));
+  $('#notify-radius').addEventListener('change', () => save().catch(failed));
+  let searchTimer = null;
+  $('#notify-place').addEventListener('input', (e) => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(async () => {
+      const q = e.target.value.trim();
+      if (q.length < 2) { $('#notify-results').replaceChildren(); return; }
+      const { places } = await api(`/api/places?q=${encodeURIComponent(q)}`);
+      $('#notify-results').replaceChildren(...places.slice(0, 6).map((p) => h('li', {},
+        h('button', { textContent: [p.name, p.region, p.country].filter(Boolean).join(', '), onclick: () => {
+          $('#notify-place').value = p.name; $('#notify-results').replaceChildren();
+          if (Number($('#notify-radius').value) === 0) $('#notify-radius').value = '50';
+          save(p).catch(failed);
+        } }))));
+    }, 300);
+  });
   window.OpenRiskApp.setNotifications($('#notify-on').checked); // Auftrag nach einem Neustart des Geräts wiederherstellen
 }
 

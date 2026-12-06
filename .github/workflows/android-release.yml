@@ -1,0 +1,43 @@
+name: Android-Release
+
+# Baut die APK und hängt sie an ein GitHub-Release (Tag android-v<Version>), zum Herunterladen und Ausprobieren.
+on:
+  push:
+    tags: ['android-v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Oberfläche vorbereiten
+        run: |
+          pip install httpx
+          python tools/fetch_assets.py
+      - uses: gradle/actions/setup-gradle@v5
+      - name: APK bauen
+        working-directory: android
+        run: ./gradlew :app:assembleRelease
+      - name: Release anlegen
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION=$(python3 -c "import re;print(re.search(r'__version__ = \"([^\"]+)\"', open('openrisk/__init__.py').read()).group(1))")
+          TAG="${GITHUB_REF_NAME}"
+          [ "${GITHUB_REF_TYPE}" = tag ] || TAG="android-v${VERSION}"
+          cp android/app/build/outputs/apk/release/app-release.apk "OpenRisk-Android-${VERSION}.apk"
+          NOTES="OpenRisk als Android-App (Version ${VERSION}). Der Server läuft im Handy; Daten holt der Knopf „Aktualisieren“, Warnungen von NINA/KATWARN und DWD kommen als Benachrichtigung. Zum Ausprobieren: APK herunterladen und installieren (unbekannte Quellen erlauben). Beim ersten Start wählst du im Assistenten Karte und Daten."
+          gh release view "$TAG" >/dev/null 2>&1 && gh release upload "$TAG" "OpenRisk-Android-${VERSION}.apk" --clobber \
+            || gh release create "$TAG" "OpenRisk-Android-${VERSION}.apk" --title "OpenRisk Android ${VERSION}" --notes "$NOTES" --prerelease

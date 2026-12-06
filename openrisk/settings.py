@@ -19,7 +19,12 @@ DEFAULTS = {
     "skip_sources": [],  # Datenquellen, die der Nutzer im Assistenten abgewählt hat
     "notify_enabled": False,  # Android: neue Warnungen (NINA, DWD) als Benachrichtigung
     "notify_min": 3,  # ab welcher Stufe (1 gering … 4 kritisch)
+    "notify_name": "",  # Ort, um den herum gemeldet wird (leer = ganz Deutschland)
+    "notify_lat": 0.0,
+    "notify_lon": 0.0,
+    "notify_radius": 0,  # Umkreis in km; 0 = überall
 }
+NOTIFY_RADII = (0, 25, 50, 100, 250)
 # Große oder seltene Abrufe, die der Einrichtungsassistent einzeln zur Wahl stellt:
 # (Schlüssel, Name, Hinweis, Sammler)
 SETUP_OPTIONS = [
@@ -90,6 +95,15 @@ def save(data_dir: Path, changes: dict) -> dict:
         current["notify_enabled"] = bool(changes["notify_enabled"])
     if changes.get("notify_min") in (1, 2, 3, 4):
         current["notify_min"] = changes["notify_min"]
+    if "notify_name" in changes:
+        try:
+            current["notify_name"] = str(changes["notify_name"] or "")[:80]
+            current["notify_lat"] = float(changes.get("notify_lat") or 0)
+            current["notify_lon"] = float(changes.get("notify_lon") or 0)
+        except (TypeError, ValueError):
+            current["notify_name"] = ""
+    if changes.get("notify_radius") in NOTIFY_RADII:
+        current["notify_radius"] = changes["notify_radius"]
     if "setup_done" in changes:
         current["setup_done"] = bool(changes["setup_done"])
     if isinstance(changes.get("ai"), dict):
@@ -146,7 +160,8 @@ def public(data_dir: Path, fallbacks: dict | None = None) -> dict:
     from .brief import PROVIDERS
     ai = current["ai"]
     return {"setup_done": current["setup_done"], "notify_enabled": current["notify_enabled"],
-            "notify_min": current["notify_min"], "history_days": current["history_days"],
+            "notify_min": current["notify_min"], "notify_name": current["notify_name"],
+            "notify_radius": current["notify_radius"], "history_days": current["history_days"],
             "track_days": current["track_days"], "api_keys": keys,
             "ai": {"provider": ai.get("provider", ""), "url": ai.get("url", ""), "model": ai.get("model", ""),
                    "key_set": bool(ai.get("key")), "tail": ai.get("key", "")[-4:] if len(ai.get("key", "")) >= 12 else ""},

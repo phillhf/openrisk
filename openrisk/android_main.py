@@ -63,11 +63,15 @@ def check_warnings(app_dir: str) -> str:
     con = db.connect(db_path)
     try:
         rows = con.execute(
-            "SELECT id, title, summary, place, severity FROM events WHERE (id LIKE 'nina:%' OR id LIKE 'dwd:%') "
+            "SELECT id, title, summary, place, severity, lat, lon FROM events WHERE (id LIKE 'nina:%' OR id LIKE 'dwd:%') "
             "AND severity >= ? AND COALESCE(ended, 0) = 0 AND ts >= ? ORDER BY severity DESC",
             (current["notify_min"], now - 86400)).fetchall()
     finally:
         con.close()
+    if current["notify_radius"] and current["notify_name"]:  # nur Warnungen im Umkreis (ohne Ortsangabe: immer)
+        from .server import distance_km
+        rows = [r for r in rows if r["lat"] is None or r["lon"] is None or distance_km(
+            current["notify_lat"], current["notify_lon"], r["lat"], r["lon"]) <= current["notify_radius"]]
     new = [r for r in rows if r["id"] not in seen]
     for r in new:
         seen[r["id"]] = now
