@@ -43,6 +43,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.BottomSheetScaffold
@@ -64,6 +65,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -92,6 +94,13 @@ import org.maplibre.android.maps.MapView
 import org.maplibre.android.maps.Style
 import org.maplibre.android.style.expressions.Expression
 import org.maplibre.android.style.layers.CircleLayer
+import org.maplibre.android.style.layers.FillLayer
+import org.maplibre.android.style.layers.LineLayer
+import org.maplibre.android.style.layers.RasterLayer
+import org.maplibre.android.style.layers.SymbolLayer
+import org.maplibre.android.style.sources.GeoJsonOptions
+import org.maplibre.android.style.sources.RasterSource
+import org.maplibre.android.style.sources.TileSet
 import org.maplibre.android.style.layers.PropertyFactory
 import org.maplibre.android.style.sources.GeoJsonSource
 
@@ -121,6 +130,9 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         MapLibre.getInstance(this)
+        // Testhilfe für die CI: Offline-Karte laden und alle Ebenen einschalten
+        intent.getIntExtra("map", 0).takeIf { it > 0 }?.let { model.chooseMap(it) }
+        if (intent.getBooleanExtra("all", false)) Catalog.layers.forEach { model.setVisible(it.id, true) }
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(background = Bg, surface = Panel, primary = Color(0xFF4C8DF6), onSurface = Text1)) {
                 Screen(model)
@@ -146,8 +158,9 @@ private fun Screen(model: AppModel) {
     val ctx = LocalContext.current
     var map by remember { mutableStateOf<MapLibreMap?>(null) }
     var settings by remember { mutableStateOf(false) }
+    var layersOpen by remember { mutableStateOf(false) }
     val sheet = rememberBottomSheetScaffoldState()
-    val list = Sources.layers.filter { it.onList && model.visible[it.id] == true }
+    val list = Catalog.layers.filter { it.onList && model.visible[it.id] == true }
         .flatMap { model.events[it.id].orEmpty() }.sortedWith(compareByDescending<Ev> { it.sev }.thenByDescending { it.time })
     val total = model.events.values.sumOf { it.size }
     val newest = model.status.values.maxOfOrNull { it.time } ?: 0L
@@ -187,7 +200,7 @@ private fun Screen(model: AppModel) {
                     Row(Modifier.padding(start = 20.dp, end = 6.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text("OpenRisk", fontWeight = FontWeight.Bold, fontSize = 17.sp)
-                            Text(if (model.refreshing) "Aktualisiere … $done von ${Sources.layers.size}"
+                            Text(if (model.refreshing) "Aktualisiere … $done von ${Catalog.layers.count { model.visible[it.id] == true && it.fetch != null }}"
                                 else if (newest > 0) "Stand ${ago(newest)} · $total Meldungen" else "noch keine Daten",
                                 color = Muted, fontSize = 12.sp)
                         }
@@ -200,7 +213,14 @@ private fun Screen(model: AppModel) {
                     }
                 }
                 Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    for (l in Sources.layers) LayerChip(l, model.events[l.id]?.size ?: 0, model.visible[l.id] == true, model.status[l.id]?.state == "error") {
+                    Surface(Modifier.clip(RoundedCornerShape(18.dp)).clickable { layersOpen = true }, shape = RoundedCornerShape(18.dp), color = Color(0xFF1E3A5F),
+                        border = BorderStroke(1.dp, Color(0xFF4C8DF6)), shadowElevation = 3.dp) {
+                        Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.List, "Ebenen", tint = Text1, modifier = Modifier.size(16.dp))
+                            Text("  Ebenen ${Catalog.layers.count { model.visible[it.id] == true }}", fontSize = 13.sp)
+                        }
+                    }
+                    for (l in Catalog.layers.filter { it.group == Catalog.RISK_GROUP || it.id == "radiation" }) LayerChip(l, model.events[l.id]?.size ?: model.status[l.id]?.count ?: 0, model.visible[l.id] == true, model.status[l.id]?.state == "error") {
                         model.setVisible(l.id, model.visible[l.id] != true)
                     }
                 }
@@ -226,6 +246,7 @@ private fun Screen(model: AppModel) {
         }
     }
     if (settings) SettingsSheet(model) { settings = false }
+    if (layersOpen) LayersSheet(model) { layersOpen = false }
 }
 
 @Composable
@@ -300,7 +321,7 @@ private fun SettingsSheet(model: AppModel, close: () -> Unit) {
                         Text("Datenquellen", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                         Button(onClick = { model.refresh() }, enabled = !model.refreshing) { Text(if (model.refreshing) "Lädt …" else "Alle aktualisieren") }
                     }
-                    for (l in Sources.layers) {
+                    for (l in Catalog.layers.filter { it.fetch != null && model.visible[it.id] == true }) {
                         val st = model.status[l.id] ?: Status()
                         Row(Modifier.padding(top = 10.dp), verticalAlignment = Alignment.Top) {
                             Box(Modifier.padding(top = 5.dp).size(9.dp).clip(CircleShape).background(Color(l.color)))
@@ -318,20 +339,142 @@ private fun SettingsSheet(model: AppModel, close: () -> Unit) {
                     }
                 }
             }
+            Spacer(Modifier.height(14.dp))
+            Surface(shape = RoundedCornerShape(16.dp), color = PanelHi, border = BorderStroke(1.dp, Line)) {
+                Column(Modifier.fillMaxWidth().padding(16.dp)) {
+                    Text("Offline-Karte", fontWeight = FontWeight.SemiBold)
+                    Text("Straßen, Städte und Gelände ohne Netz. Die Datei wird einmal geladen und bleibt auf dem Handy.", color = Muted, fontSize = 12.sp)
+                    Spacer(Modifier.height(8.dp))
+                    for ((lv, t) in listOf(0 to "Keine (nur Länderumrisse)", 5 to "Stufe 5 – Länder, Großstädte (15 MB)", 6 to "Stufe 6 – Regionen, Fernstraßen (45 MB)", 7 to "Stufe 7 – mittlere Städte (190 MB)")) {
+                        Row(Modifier.fillMaxWidth().clickable { model.chooseMap(lv) }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            androidx.compose.material3.RadioButton(selected = model.mapLevel == lv, onClick = { model.chooseMap(lv) })
+                            Text(t, fontSize = 14.sp)
+                        }
+                    }
+                    if (model.mapProgress >= 0) {
+                        androidx.compose.material3.LinearProgressIndicator(progress = { model.mapProgress }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
+                        Text("Lade Karte … ${(model.mapProgress * 100).toInt()} %", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
+                    } else if (model.mapVersion > 0 && model.mapLevel > 0) Text("✓ Karte geladen", color = Muted, fontSize = 12.sp)
+                    if (model.mapError.isNotBlank()) Text("Fehler: ${model.mapError}", color = Color(0xFFFBBF24), fontSize = 12.sp)
+                }
+            }
             Text("OpenRisk ${ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName} · quelloffen auf github.com/phillhf/openrisk",
                 color = Muted, fontSize = 11.sp, modifier = Modifier.padding(top = 16.dp))
         }
     }
 }
 
-private fun collection(list: List<Ev>): String {
-    val sb = StringBuilder("{\"type\":\"FeatureCollection\",\"features\":[")
-    list.forEachIndexed { i, e ->
-        if (i > 0) sb.append(',')
-        sb.append("{\"type\":\"Feature\",\"properties\":{\"id\":\"").append(e.id).append("\",\"sev\":").append(e.sev)
-            .append("},\"geometry\":{\"type\":\"Point\",\"coordinates\":[").append(e.lon).append(',').append(e.lat).append("]}}")
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun LayersSheet(model: AppModel, close: () -> Unit) {
+    ModalBottomSheet(onDismissRequest = close, containerColor = Panel, contentColor = Text1) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).navigationBarsPadding().padding(horizontal = 20.dp).padding(bottom = 20.dp)) {
+            Text("Ebenen", fontWeight = FontWeight.Bold, fontSize = 20.sp)
+            for (g in Catalog.groups) {
+                Text(g.uppercase(), color = Muted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 18.dp, bottom = 4.dp))
+                for (l in Catalog.layers.filter { it.group == g }) {
+                    val st = model.status[l.id]
+                    Row(Modifier.fillMaxWidth().clickable { model.setVisible(l.id, model.visible[l.id] != true) }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.size(11.dp).clip(CircleShape).background(Color(l.color)))
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(l.label, fontSize = 15.sp)
+                            if (model.visible[l.id] == true && l.fetch != null) Text(when (st?.state) {
+                                "loading" -> "lädt …"
+                                "error" -> "Fehler: ${st.message.take(60)}"
+                                "ok" -> (if (st.count > 0) "${st.count} Einträge · " else "") + ago(st.time)
+                                else -> ""
+                            }, fontSize = 12.sp, color = if (st?.state == "error") Color(0xFFFBBF24) else Muted)
+                        }
+                        Switch(checked = model.visible[l.id] == true, onCheckedChange = { model.setVisible(l.id, it) })
+                    }
+                }
+            }
+        }
     }
-    return sb.append("]}").toString()
+}
+
+private val EMPTY = "{\"type\":\"FeatureCollection\",\"features\":[]}"
+
+private fun layerIds(l: Layer): List<String> = when {
+    l.render == Render.RASTER -> listOf("lyr-${l.id}")
+    l.render == Render.FILL -> listOf("lyr-${l.id}", "lyr-${l.id}-o")
+    l.cluster -> listOf("lyr-${l.id}", "lyr-${l.id}-c", "lyr-${l.id}-n")
+    else -> listOf("lyr-${l.id}")
+}
+
+private fun styleJson(ctx: android.content.Context, model: AppModel): String {
+    if (model.mapVersion > 0 && model.mapFile.exists()) {
+        val s = org.json.JSONObject(ctx.assets.open("style-basemap.json").bufferedReader().use { it.readText() })
+        s.getJSONObject("sources").getJSONObject("basemap").put("url", "pmtiles://file://" + model.mapFile.absolutePath)
+        return s.toString()
+    }
+    return STYLE
+}
+
+private fun arrowBitmap(): android.graphics.Bitmap {
+    val b = android.graphics.Bitmap.createBitmap(48, 48, android.graphics.Bitmap.Config.ARGB_8888)
+    val c = android.graphics.Canvas(b)
+    val p = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.WHITE }
+    val path = android.graphics.Path().apply { moveTo(24f, 4f); lineTo(38f, 40f); lineTo(24f, 32f); lineTo(10f, 40f); close() }
+    c.drawPath(path, p)
+    return b
+}
+
+private fun addOverlays(style: Style) {
+    fun cl(v: Int) = String.format("#%06X", 0xFFFFFF and v)
+    val order = listOf(Render.RASTER, Render.FILL, Render.LINE, Render.CIRCLE, Render.ARROW)
+    style.addImage("arrow", arrowBitmap(), true)
+    for (r in order) for (l in Catalog.layers.filter { it.render == r }) {
+        val hex = cl(l.color)
+        when (r) {
+            Render.RASTER -> {
+                style.addSource(RasterSource("src-${l.id}", TileSet("2.2.0", l.rasterUrl!!), 256))
+                style.addLayer(RasterLayer("lyr-${l.id}", "src-${l.id}").withProperties(PropertyFactory.rasterOpacity(0.72f)))
+            }
+            Render.FILL -> {
+                style.addSource(GeoJsonSource("src-${l.id}", EMPTY))
+                val fill = when {
+                    l.id == "radon" -> Expression.step(Expression.toNumber(Expression.get("bq")), Expression.color(android.graphics.Color.parseColor("#4ade80")),
+                        Expression.stop(100, Expression.color(android.graphics.Color.parseColor("#fde047"))), Expression.stop(300, Expression.color(android.graphics.Color.parseColor("#ef4444"))))
+                    l.colorProp != null -> Expression.toColor(Expression.get(l.colorProp!!))
+                    else -> Expression.color(l.color)
+                }
+                style.addLayer(FillLayer("lyr-${l.id}", "src-${l.id}").withProperties(PropertyFactory.fillColor(fill), PropertyFactory.fillOpacity(0.38f)))
+                style.addLayer(LineLayer("lyr-${l.id}-o", "src-${l.id}").withProperties(PropertyFactory.lineColor(if (l.colorProp != null) Expression.toColor(Expression.get(l.colorProp!!)) else Expression.color(l.color)),
+                    PropertyFactory.lineWidth(if (l.id == "radon") 0.2f else 1f), PropertyFactory.lineOpacity(0.8f)))
+            }
+            Render.LINE -> {
+                style.addSource(GeoJsonSource("src-${l.id}", EMPTY))
+                style.addLayer(LineLayer("lyr-${l.id}", "src-${l.id}").withProperties(PropertyFactory.lineColor(l.color), PropertyFactory.lineWidth(1.4f), PropertyFactory.lineOpacity(0.85f)))
+            }
+            Render.CIRCLE -> {
+                style.addSource(if (l.cluster) GeoJsonSource("src-${l.id}", EMPTY, GeoJsonOptions().withCluster(true).withClusterMaxZoom(8).withClusterRadius(48)) else GeoJsonSource("src-${l.id}", EMPTY))
+                val radius = Expression.interpolate(Expression.linear(), Expression.get("sev"), Expression.stop(1, if (l.small) 3f else 5f), Expression.stop(4, if (l.small) 6f else 11f))
+                val dot = CircleLayer("lyr-${l.id}", "src-${l.id}").withProperties(PropertyFactory.circleColor(l.color), PropertyFactory.circleOpacity(0.9f),
+                    PropertyFactory.circleStrokeColor("#ffffff"), PropertyFactory.circleStrokeWidth(if (l.small) 0.5f else 1f), PropertyFactory.circleRadius(radius))
+                if (l.cluster) {
+                    dot.setFilter(Expression.not(Expression.has("point_count")))
+                    style.addLayer(CircleLayer("lyr-${l.id}-c", "src-${l.id}").withFilter(Expression.has("point_count")).withProperties(
+                        PropertyFactory.circleColor(l.color), PropertyFactory.circleOpacity(0.85f), PropertyFactory.circleStrokeColor("#ffffff"), PropertyFactory.circleStrokeWidth(1f),
+                        PropertyFactory.circleRadius(Expression.step(Expression.get("point_count"), Expression.literal(13), Expression.stop(100, 17), Expression.stop(1000, 22)))))
+                    style.addLayer(SymbolLayer("lyr-${l.id}-n", "src-${l.id}").withFilter(Expression.has("point_count")).withProperties(
+                        PropertyFactory.textField(Expression.get("point_count_abbreviated")), PropertyFactory.textFont(arrayOf("Noto Sans Medium")),
+                        PropertyFactory.textSize(12f), PropertyFactory.textColor("#0b0f14"), PropertyFactory.textAllowOverlap(true)))
+                }
+                style.addLayer(dot)
+            }
+            Render.ARROW -> {
+                style.addSource(GeoJsonSource("src-${l.id}", EMPTY))
+                style.addLayer(SymbolLayer("lyr-${l.id}", "src-${l.id}").withProperties(PropertyFactory.iconImage("arrow"), PropertyFactory.iconRotate(Expression.get("rot")),
+                    PropertyFactory.iconColor(hex), PropertyFactory.iconAllowOverlap(true), PropertyFactory.iconRotationAlignment("map"),
+                    PropertyFactory.iconSize(Expression.interpolate(Expression.linear(), Expression.get("spd"), Expression.stop(0, 0.45f), Expression.stop(60, 1.1f)))))
+            }
+        }
+    }
+    style.addSource(GeoJsonSource("src-sel", EMPTY))
+    style.addLayer(CircleLayer("lyr-sel", "src-sel").withProperties(PropertyFactory.circleColor("#00000000"), PropertyFactory.circleStrokeColor("#ffffff"),
+        PropertyFactory.circleStrokeWidth(2.5f), PropertyFactory.circleRadius(17f)))
 }
 
 @Composable
@@ -355,52 +498,60 @@ private fun MapPane(model: AppModel, onMap: (MapLibreMap) -> Unit) {
         onDispose { owner.lifecycle.removeObserver(obs) }
     }
     var ready by remember { mutableStateOf<MapLibreMap?>(null) }
-    LaunchedEffect(view) {
+    var styled by remember { mutableIntStateOf(0) }
+    var first by remember { mutableStateOf(true) }
+    LaunchedEffect(view, model.mapVersion) {
         view.getMapAsync { map ->
-            map.uiSettings.isRotateGesturesEnabled = false
-            map.uiSettings.isCompassEnabled = false
-            map.uiSettings.isAttributionEnabled = true
-            map.uiSettings.setLogoEnabled(false)
-            map.cameraPosition = CameraPosition.Builder().target(LatLng(48.0, 12.0)).zoom(3.4).build()
-            map.setMinZoomPreference(1.5)
-            map.setStyle(Style.Builder().fromJson(STYLE)) { style ->
-                for (l in Sources.layers) {
-                    style.addSource(GeoJsonSource("src-${l.id}", collection(emptyList())))
-                    val small = l.id == Sources.FIRES || l.id == Sources.RADIATION
-                    style.addLayer(CircleLayer("lyr-${l.id}", "src-${l.id}").withProperties(
-                        PropertyFactory.circleColor(l.color), PropertyFactory.circleOpacity(0.88f),
-                        PropertyFactory.circleStrokeColor("#ffffff"), PropertyFactory.circleStrokeWidth(if (small) 0.4f else 1f),
-                        PropertyFactory.circleRadius(Expression.interpolate(Expression.linear(), Expression.get("sev"),
-                            Expression.stop(1, if (small) 2.5f else 5f), Expression.stop(4, if (small) 5f else 11f)))))
+            if (first) {
+                first = false
+                map.uiSettings.isRotateGesturesEnabled = false
+                map.uiSettings.isCompassEnabled = false
+                map.uiSettings.isAttributionEnabled = true
+                map.uiSettings.setLogoEnabled(false)
+                map.cameraPosition = CameraPosition.Builder().target(LatLng(48.0, 12.0)).zoom(3.4).build()
+                map.setMinZoomPreference(1.5)
+                map.addOnMapClickListener { ll ->
+                    val pt = map.projection.toScreenLocation(ll)
+                    val box = android.graphics.RectF(pt.x - 28, pt.y - 28, pt.x + 28, pt.y + 28)
+                    for (l in Catalog.layers.reversed()) {
+                        if (l.render == Render.RASTER || l.render == Render.ARROW && false || model.visible[l.id] != true) continue
+                        val hit = map.queryRenderedFeatures(box, *layerIds(l).toTypedArray()).firstOrNull() ?: continue
+                        val props = try { org.json.JSONObject(hit.properties().toString()) } catch (e: Exception) { org.json.JSONObject() }
+                        if (props.has("point_count")) {
+                            map.animateCamera(CameraUpdateFactory.newLatLngZoom(ll, map.cameraPosition.zoom + 2.5), 450)
+                            return@addOnMapClickListener true
+                        }
+                        val (title, text, sev) = l.describe(props)
+                        val g = hit.geometry()
+                        val lat = if (g is org.maplibre.geojson.Point) g.latitude() else ll.latitude
+                        val lon = if (g is org.maplibre.geojson.Point) g.longitude() else ll.longitude
+                        model.selected = Ev("sel", l.id, title.ifBlank { l.label }, text, lat, lon, sev, props.optLong("tm"), props.optString("s").ifBlank { l.label }, props.optString("u"))
+                        return@addOnMapClickListener true
+                    }
+                    model.selected = null
+                    false
                 }
-                style.addSource(GeoJsonSource("src-sel", collection(emptyList())))
-                style.addLayer(CircleLayer("lyr-sel", "src-sel").withProperties(PropertyFactory.circleColor("#00000000"),
-                    PropertyFactory.circleStrokeColor("#ffffff"), PropertyFactory.circleStrokeWidth(2.5f), PropertyFactory.circleRadius(16f)))
+                onMap(map)
+            }
+            map.setStyle(Style.Builder().fromJson(styleJson(ctx, model))) { style ->
+                addOverlays(style)
                 ready = map
+                styled++
             }
-            map.addOnMapClickListener { ll ->
-                val pt = map.projection.toScreenLocation(ll)
-                val box = android.graphics.RectF(pt.x - 24, pt.y - 24, pt.x + 24, pt.y + 24)
-                val hit = map.queryRenderedFeatures(box, *Sources.layers.map { "lyr-${it.id}" }.toTypedArray()).firstOrNull()
-                val id = hit?.getStringProperty("id")
-                model.selected = if (id == null) null else Sources.layers.flatMap { model.events[it.id].orEmpty() }.firstOrNull { it.id == id }
-                id != null
-            }
-            onMap(map)
         }
     }
     // Daten und Sichtbarkeit in die Karte schreiben, sobald sie sich ändern
     ready?.let { map ->
         val sel = model.selected
-        val snapshot = Sources.layers.associate { it.id to (model.events[it.id] ?: emptyList()) }
-        val vis = Sources.layers.associate { it.id to (model.visible[it.id] == true) }
-        LaunchedEffect(snapshot, vis, sel) {
+        val snapshot = Catalog.layers.associate { it.id to model.data[it.id] }
+        val vis = Catalog.layers.associate { it.id to (model.visible[it.id] == true) }
+        LaunchedEffect(snapshot, vis, sel, styled) {
             map.getStyle { style ->
-                for (l in Sources.layers) {
-                    style.getSourceAs<GeoJsonSource>("src-${l.id}")?.setGeoJson(collection(snapshot[l.id].orEmpty()))
-                    style.getLayer("lyr-${l.id}")?.setProperties(PropertyFactory.visibility(if (vis[l.id] == true) "visible" else "none"))
+                for (l in Catalog.layers) {
+                    if (l.fetch != null) style.getSourceAs<GeoJsonSource>("src-${l.id}")?.setGeoJson(snapshot[l.id] ?: EMPTY)
+                    for (id in layerIds(l)) style.getLayer(id)?.setProperties(PropertyFactory.visibility(if (vis[l.id] == true) "visible" else "none"))
                 }
-                style.getSourceAs<GeoJsonSource>("src-sel")?.setGeoJson(collection(listOfNotNull(sel)))
+                style.getSourceAs<GeoJsonSource>("src-sel")?.setGeoJson(if (sel == null) EMPTY else collection(listOf(sel)))
             }
         }
     }

@@ -2,6 +2,7 @@ package io.github.phillhf.openrisk
 
 import android.app.Application
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -12,7 +13,6 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.json.JSONArray
 import java.io.File
 
 /** Stand einer Ebene: wartet, lädt, fertig oder Fehler. */
@@ -21,7 +21,9 @@ data class Status(val state: String = "idle", val message: String = "", val time
 class AppModel(app: Application) : AndroidViewModel(app) {
     private val dir = File(app.filesDir, "cache").apply { mkdirs() }
     private val prefs = app.getSharedPreferences("openrisk", 0)
+    val mapFile = File(File(app.filesDir, "map").apply { mkdirs() }, "world.pmtiles")
 
+    val data = mutableStateMapOf<String, String>()
     val events = mutableStateMapOf<String, List<Ev>>()
     val status = mutableStateMapOf<String, Status>()
     val visible = mutableStateMapOf<String, Boolean>()
@@ -30,20 +32,32 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     var notify by mutableStateOf(prefs.getBoolean("notify", false))
     var notifyMin by mutableStateOf(prefs.getInt("notifyMin", 3))
 
+    // Offline-Karte
+    var mapLevel by mutableIntStateOf(prefs.getInt("mapLevel", 0))
+    var mapProgress by mutableStateOf(-1f)
+    var mapError by mutableStateOf("")
+    var mapVersion by mutableIntStateOf(if (mapFile.exists()) 1 else 0)
+
     init {
-        for (l in Sources.layers) {
-            visible[l.id] = prefs.getBoolean("vis_${l.id}", l.id != Sources.FIRES)
+        App.dir = app.filesDir
+        for (l in Catalog.layers) {
+            visible[l.id] = prefs.getBoolean("vis_${l.id}", l.defaultOn)
+            if (l.fetch == null) continue
             val f = File(dir, "${l.id}.json")
             if (f.exists()) try {
-                val a = JSONArray(f.readText())
-                events[l.id] = (0 until a.length()).map { Ev.from(a.getJSONObject(it)) }
-                status[l.id] = Status("ok", "", f.lastModified() / 1000, a.length())
+                val text = f.readText()
+                data[l.id] = text
+                if (l.onList) events[l.id] = eventsOf(l.id, text)
+                status[l.id] = Status("ok", "", f.lastModified() / 1000, if (l.onList) events[l.id]!!.size else 0)
             } catch (e: Exception) { f.delete() }
         }
-        refresh()
+        refresh(force = false)
     }
 
-    fun setVisible(id: String, on: Boolean) { visible[id] = on; prefs.edit().putBoolean("vis_$id", on).apply() }
+    fun setVisible(id: String, on: Boolean) {
+        visible[id] = on; prefs.edit().putBoolean("vis_$id", on).apply()
+        if (on) Catalog.layers.firstOrNull { it.id == id }?.let { if (it.fetch != null && data[id] == null) viewModelScope.launch { load(it, true) } }
+    }
 
     fun enableNotify(on: Boolean) {
         notify = on; prefs.edit().putBoolean("notify", on).apply()
@@ -52,29 +66,58 @@ class AppModel(app: Application) : AndroidViewModel(app) {
 
     fun chooseNotifyMin(v: Int) { notifyMin = v; prefs.edit().putInt("notifyMin", v).apply() }
 
-    /** Alle Ebenen gleichzeitig abrufen; jede meldet sich einzeln, damit nichts auf eine langsame Quelle wartet. */
-    fun refresh() {
+    private suspend fun load(l: Layer, force: Boolean) = withContext(Dispatchers.IO) {
+        val fetch = l.fetch ?: return@withContext
+        val old = status[l.id]
+        val fresh = old != null && old.state == "ok" && data[l.id] != null && System.currentTimeMillis() / 1000 - old.time < l.ttlMin * 60
+        if (fresh && !(force && l.ttlMin < 1440)) return@withContext
+        status[l.id] = Status("loading", "", old?.time ?: 0, old?.count ?: 0)
+        try {
+            val out = fetch()
+            File(dir, "${l.id}.json").writeText(out.json)
+            withContext(Dispatchers.Main) {
+                data[l.id] = out.json
+                if (l.onList) events[l.id] = out.list
+                status[l.id] = Status("ok", "", System.currentTimeMillis() / 1000, out.count)
+            }
+        } catch (e: Exception) {
+            withContext(Dispatchers.Main) {
+                status[l.id] = Status("error", e.message ?: e.javaClass.simpleName, old?.time ?: 0, old?.count ?: 0)
+            }
+        }
+    }
+
+    /** Sichtbare Ebenen gleichzeitig abrufen; jede meldet sich einzeln, keine wartet auf eine langsame. */
+    fun refresh(force: Boolean = true) {
         if (refreshing) return
         refreshing = true
         viewModelScope.launch {
-            Sources.layers.map { l ->
-                async(Dispatchers.IO) {
-                    status[l.id] = Status("loading", "", status[l.id]?.time ?: 0, status[l.id]?.count ?: 0)
-                    try {
-                        val list = l.fetch()
-                        File(dir, "${l.id}.json").writeText(JSONArray(list.map { it.toJson() }).toString())
-                        withContext(Dispatchers.Main) {
-                            events[l.id] = list
-                            status[l.id] = Status("ok", "", System.currentTimeMillis() / 1000, list.size)
-                        }
-                    } catch (e: Exception) {
-                        withContext(Dispatchers.Main) {
-                            status[l.id] = Status("error", e.message ?: e.javaClass.simpleName, status[l.id]?.time ?: 0, status[l.id]?.count ?: 0)
-                        }
-                    }
-                }
-            }.awaitAll()
+            Catalog.layers.filter { it.fetch != null && (visible[it.id] == true) }.map { l -> async { load(l, force) } }.awaitAll()
             refreshing = false
+        }
+    }
+
+    // ---------------------------------------------------------------- Offline-Karte
+    fun chooseMap(level: Int) {
+        if (mapProgress >= 0) return
+        mapLevel = level; prefs.edit().putInt("mapLevel", level).apply()
+        mapError = ""
+        if (level == 0) {
+            mapFile.delete(); mapVersion++
+            return
+        }
+        mapProgress = 0f
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                Http.download("${Static.BASE}world-z$level.pmtiles", mapFile) { done, total ->
+                    if (total > 0) mapProgress = done.toFloat() / total
+                }
+                withContext(Dispatchers.Main) { mapVersion++ }
+            } catch (e: Exception) {
+                mapError = e.message ?: e.javaClass.simpleName
+            } finally {
+                mapProgress = -1f
+            }
         }
     }
 }

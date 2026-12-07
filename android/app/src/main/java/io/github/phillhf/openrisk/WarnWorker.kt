@@ -23,7 +23,7 @@ class WarnWorker(private val ctx: Context, params: WorkerParameters) : Worker(ct
         if (!prefs.getBoolean("notify", false)) return Result.success()
         return try {
             val min = prefs.getInt("notifyMin", 3)
-            val list = Sources.nina()
+            val list = Sources.ninaEvents()
             val seen = prefs.getStringSet("seen", emptySet())!!.toMutableSet()
             val first = !prefs.contains("seen")
             for (e in list) {
