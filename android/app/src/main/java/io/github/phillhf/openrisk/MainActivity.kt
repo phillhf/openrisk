@@ -467,7 +467,7 @@ private fun addOverlays(style: Style) {
                         PropertyFactory.circleColor(l.color), PropertyFactory.circleOpacity(0.85f), PropertyFactory.circleStrokeColor("#ffffff"), PropertyFactory.circleStrokeWidth(1f),
                         PropertyFactory.circleRadius(Expression.step(Expression.get("point_count"), Expression.literal(13), Expression.stop(100, 17), Expression.stop(1000, 22)))))
                     style.addLayer(SymbolLayer("lyr-${l.id}-n", "src-${l.id}").withFilter(Expression.has("point_count")).withProperties(
-                        PropertyFactory.textField(Expression.get("point_count_abbreviated")), PropertyFactory.textFont(arrayOf("Noto Sans Medium")),
+                        PropertyFactory.textField(Expression.toString(Expression.get("point_count"))), PropertyFactory.textFont(arrayOf("Noto Sans Medium")),
                         PropertyFactory.textSize(12f), PropertyFactory.textColor("#0b0f14"), PropertyFactory.textAllowOverlap(true)))
                 }
                 style.addLayer(dot)
