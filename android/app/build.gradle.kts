@@ -1,11 +1,12 @@
 plugins {
     id("com.android.application")
-    id("com.chaquo.python")
+    id("org.jetbrains.kotlin.android")
+    id("org.jetbrains.kotlin.plugin.compose")
 }
 
 android {
     namespace = "io.github.phillhf.openrisk"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "io.github.phillhf.openrisk"
@@ -30,7 +31,6 @@ android {
 
     buildTypes {
         release {
-            // Testversion zum Installieren per APK: mit dem Debug-Schlüssel signiert (kein Play-Store-Schlüssel)
             signingConfig = signingConfigs.getByName("debug")
             isMinifyEnabled = false
         }
@@ -40,49 +40,33 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+    buildFeatures { compose = true }
 
     sourceSets["main"].assets.srcDir(layout.buildDirectory.dir("generated/assets"))
 }
 
-// Das Programm (Python) und die Oberfläche kommen unverändert aus dem Hauptprojekt
-val syncPython by tasks.registering(Sync::class) {
-    from(rootProject.file("../openrisk")) {
-        into("openrisk")
-        exclude("**/__pycache__/**", "**/*.pyc")
-    }
-    into(layout.buildDirectory.dir("generated/python"))
-}
+// Länderumrisse (tools/fetch_assets.py) sind die Grundkarte der App
 val syncAssets by tasks.registering(Sync::class) {
-    from(rootProject.file("../web")) { into("web") }
-    from(rootProject.file("../tools")) {
-        into("tools")
-        exclude("**/__pycache__/**", "**/*.pyc")
-    }
-    // Länder- und Ortsumrisse (tools/fetch_assets.py) als Grundausstattung der Daten
-    from(rootProject.file("../data/geo")) {
-        into("seed/geo")
-        include("countries.geojson", "gazetteer.json")
-    }
+    from(rootProject.file("../data/geo")) { include("countries.geojson") }
     into(layout.buildDirectory.dir("generated/assets"))
 }
-tasks.named("preBuild") { dependsOn(syncPython, syncAssets) }
+tasks.named("preBuild") { dependsOn(syncAssets) }
 tasks.configureEach {
-    if (name.matches(Regex("merge.*PythonSources"))) dependsOn(syncPython)
-    if (name.matches(Regex("(merge|generate|package|lint).*(Assets|Resources|Python).*"))) dependsOn(syncPython, syncAssets)
+    if (name.matches(Regex("(merge|generate|package|lint).*Assets.*"))) dependsOn(syncAssets)
 }
 
 dependencies {
-    implementation("androidx.work:work-runtime:2.10.2")
+    implementation(platform("androidx.compose:compose-bom:2025.12.01"))
+    implementation("androidx.compose.material3:material3")
+    implementation("androidx.compose.material:material-icons-core")
+    implementation("androidx.compose.ui:ui")
+    implementation("androidx.activity:activity-compose:1.12.4")
+    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.9.4")
+    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.9.4")
+    implementation("androidx.core:core-ktx:1.17.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
+    implementation("androidx.work:work-runtime-ktx:2.10.2")
+    implementation("org.maplibre.gl:android-sdk:13.8.0")
 }
 
-chaquopy {
-    defaultConfig {
-        version = "3.12"
-        pip {
-            install("-r", rootProject.file("../requirements.txt").absolutePath)
-        }
-    }
-    sourceSets {
-        getByName("main") { srcDir(layout.buildDirectory.dir("generated/python")) }
-    }
-}
+tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach { compilerOptions.jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) }

@@ -1,10 +1,10 @@
 name: Android
 
-# Baut die Android-App (Server im Handy) und startet sie im Emulator: der Server muss antworten.
+# Baut die native Android-App und startet sie im Emulator: sie darf nicht abstürzen.
 on:
   push:
     branches: [main]
-    paths: ['android/**', 'openrisk/**', 'web/**', 'tools/**', 'requirements.txt', '.github/workflows/android.yml']
+    paths: ['android/**', 'openrisk/__init__.py', 'tools/fetch_assets.py', '.github/workflows/android.yml']
   workflow_dispatch:
 
 permissions:
