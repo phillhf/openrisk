@@ -44,6 +44,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.List
+import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.BottomSheetScaffold
@@ -85,6 +87,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import kotlinx.coroutines.launch
 import org.maplibre.android.MapLibre
 import org.maplibre.android.camera.CameraPosition
 import org.maplibre.android.camera.CameraUpdateFactory
@@ -159,6 +162,8 @@ private fun Screen(model: AppModel) {
     var map by remember { mutableStateOf<MapLibreMap?>(null) }
     var settings by remember { mutableStateOf(false) }
     var layersOpen by remember { mutableStateOf(false) }
+    var searchOpen by remember { mutableStateOf(false) }
+    val locate = rememberLocate(model)
     val sheet = rememberBottomSheetScaffoldState()
     val list = Catalog.layers.filter { it.onList && model.visible[it.id] == true }
         .flatMap { model.events[it.id].orEmpty() }.sortedWith(compareByDescending<Ev> { it.sev }.thenByDescending { it.time })
@@ -168,7 +173,7 @@ private fun Screen(model: AppModel) {
 
     LaunchedEffect(model.selected) {
         val e = model.selected ?: return@LaunchedEffect
-        map?.animateCamera(CameraUpdateFactory.newLatLngZoom(LatLng(e.lat, e.lon), maxOf(map!!.cameraPosition.zoom, 5.0)), 600)
+        map?.animateCamera(CameraUpdateFactory.newLatLngZoom(LatLng(e.lat, e.lon), if (e.layer == "place") 9.0 else if (e.layer == "me") 8.0 else maxOf(map!!.cameraPosition.zoom, 5.0)), 600)
     }
 
     BottomSheetScaffold(
@@ -199,13 +204,15 @@ private fun Screen(model: AppModel) {
                     color = Panel.copy(alpha = .96f), border = BorderStroke(1.dp, Line), shadowElevation = 6.dp) {
                     Row(Modifier.padding(start = 20.dp, end = 6.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
-                            Text("OpenRisk", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                            Text("OpenRisk", fontWeight = FontWeight.Bold, fontSize = 17.sp, maxLines = 1)
                             Text(if (model.refreshing) "Aktualisiere … $done von ${Catalog.layers.count { model.visible[it.id] == true && it.fetch != null }}"
                                 else if (newest > 0) "Stand ${ago(newest)} · $total Meldungen" else "noch keine Daten",
-                                color = Muted, fontSize = 12.sp)
+                                color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         val angle by rememberInfiniteTransition(label = "spin").animateFloat(0f, 360f,
                             infiniteRepeatable(tween(900, easing = LinearEasing), RepeatMode.Restart), label = "a")
+                        IconButton(onClick = { searchOpen = true }) { Icon(Icons.Default.Search, "Ort suchen", tint = Text1) }
+                        IconButton(onClick = locate) { Icon(Icons.Default.LocationOn, "Mein Standort", tint = Text1) }
                         IconButton(onClick = { model.refresh() }) {
                             Icon(Icons.Default.Refresh, "Aktualisieren", tint = Text1, modifier = if (model.refreshing) Modifier.rotate(angle) else Modifier)
                         }
@@ -247,6 +254,7 @@ private fun Screen(model: AppModel) {
     }
     if (settings) SettingsSheet(model) { settings = false }
     if (layersOpen) LayersSheet(model) { layersOpen = false }
+    if (searchOpen) SearchSheet(model) { searchOpen = false }
 }
 
 @Composable
@@ -551,7 +559,7 @@ private fun MapPane(model: AppModel, onMap: (MapLibreMap) -> Unit) {
             map.getStyle { style ->
                 for (l in Catalog.layers) {
                     if (l.fetch != null && snapshot[l.id] != null && loaded[l.id] != snapshot[l.id]) {
-                        style.getSourceAs<GeoJsonSource>("src-${l.id}")?.setUri(model.file(l.id).toURI())
+                        style.getSourceAs<GeoJsonSource>("src-${l.id}")?.setUri(java.net.URI("file://" + model.file(l.id).absolutePath))
                         loaded[l.id] = snapshot[l.id]!!
                     }
                     for (id in layerIds(l)) style.getLayer(id)?.setProperties(PropertyFactory.visibility(if (vis[l.id] == true) "visible" else "none"))
@@ -561,4 +569,75 @@ private fun MapPane(model: AppModel, onMap: (MapLibreMap) -> Unit) {
         }
     }
     AndroidView(factory = { view }, modifier = Modifier.fillMaxSize())
+}
+
+@Composable
+private fun rememberLocate(model: AppModel): () -> Unit {
+    val ctx = LocalContext.current
+    fun go() {
+        val lm = ctx.getSystemService(android.content.Context.LOCATION_SERVICE) as android.location.LocationManager
+        fun show(l: android.location.Location) {
+            model.selected = Ev("me", "me", "Mein Standort", "%.4f, %.4f".format(l.latitude, l.longitude), l.latitude, l.longitude, 1, l.time / 1000, "GPS/Netz")
+        }
+        val best = try { lm.getProviders(true).mapNotNull { lm.getLastKnownLocation(it) }.maxByOrNull { it.time } } catch (e: SecurityException) { null }
+        if (best != null) { show(best); return }
+        if (Build.VERSION.SDK_INT >= 30) try {
+            val p = lm.getProviders(true).firstOrNull() ?: return
+            lm.getCurrentLocation(p, null, ContextCompat.getMainExecutor(ctx)) { l -> if (l != null) show(l) }
+        } catch (e: SecurityException) { }
+    }
+    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok -> if (ok) go() }
+    return {
+        if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED) go()
+        else ask.launch(Manifest.permission.ACCESS_FINE_LOCATION)
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SearchSheet(model: AppModel, close: () -> Unit) {
+    var text by remember { mutableStateOf("") }
+    var hits by remember { mutableStateOf<List<PlaceSearch.Hit>>(emptyList()) }
+    var have by remember { mutableStateOf(PlaceSearch.ready()) }
+    var progress by remember { mutableStateOf(-1f) }
+    var error by remember { mutableStateOf("") }
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    ModalBottomSheet(onDismissRequest = close, containerColor = Panel, contentColor = Text1) {
+        Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 20.dp).padding(bottom = 16.dp)) {
+            Text("Ort suchen", fontWeight = FontWeight.Bold, fontSize = 20.sp)
+            Spacer(Modifier.height(12.dp))
+            if (!have) {
+                Text("Für die Ortssuche lädt die App einmalig das Ortsverzeichnis (17 MB, danach ohne Netz).", color = Muted, fontSize = 13.sp)
+                Spacer(Modifier.height(10.dp))
+                if (progress >= 0) androidx.compose.material3.LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
+                else Button(onClick = {
+                    progress = 0f; error = ""
+                    scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                        try {
+                            PlaceSearch.download { d, t -> if (t > 0) progress = d.toFloat() / t }
+                            have = true
+                        } catch (e: Exception) { error = e.message ?: "Fehler" }
+                        progress = -1f
+                    }
+                }) { Text("Ortsverzeichnis laden") }
+                if (error.isNotBlank()) Text("Fehler: $error", color = Color(0xFFFBBF24), fontSize = 12.sp)
+            } else {
+                androidx.compose.material3.OutlinedTextField(value = text, onValueChange = { text = it; hits = if (it.length >= 2) PlaceSearch.search(it) else emptyList() },
+                    modifier = Modifier.fillMaxWidth(), singleLine = true, placeholder = { Text("Stadt, Ort, Land …") })
+                LazyColumn(Modifier.fillMaxWidth().height(320.dp).padding(top = 8.dp)) {
+                    items(hits, key = { it.id }) { h ->
+                        Column(Modifier.fillMaxWidth().clickable {
+                            model.selected = Ev("place", "place", h.name, listOf(h.kind, h.region, h.country).filter { it.isNotBlank() }.joinToString(" · ") + if (h.population > 0) " · ${"%,d".format(h.population)} Einw." else "",
+                                h.lat, h.lon, 1, 0, "Ortsverzeichnis (GeoNames)")
+                            close()
+                        }.padding(vertical = 10.dp)) {
+                            Text(h.name, fontSize = 16.sp)
+                            Text(listOf(h.kind, h.region, h.country).filter { it.isNotBlank() }.joinToString(" · "), color = Muted, fontSize = 12.sp)
+                        }
+                        HorizontalDivider(color = Line)
+                    }
+                }
+            }
+        }
+    }
 }
