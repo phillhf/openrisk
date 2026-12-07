@@ -134,10 +134,11 @@ object Static {
     const val BASE = "https://github.com/phillhf/openrisk/releases/download/daten/"
 
     /** Fertig gebaute Datei aus dem Release "daten" (im Zwischenspeicher; wird erst nach Tagen erneut geholt). */
-    fun file(name: String, maxAgeDays: Int = 30): File {
+    fun file(name: String, maxAgeDays: Int = 30, maxAgeMin: Long = -1): File {
         val dir = File(App.dir, "cache").apply { mkdirs() }
         val f = File(dir, "$name.json")
-        if (!f.exists() || System.currentTimeMillis() - f.lastModified() > maxAgeDays * 86_400_000L) {
+        val maxMs = if (maxAgeMin >= 0) maxAgeMin * 60_000L else maxAgeDays * 86_400_000L
+        if (!f.exists() || System.currentTimeMillis() - f.lastModified() > maxMs) {
             try {
                 Http.download("$BASE$name.geojson.gz", f, unzip = true)
             } catch (e: Exception) {
@@ -170,6 +171,14 @@ object Static {
 }
 
 object Sources {
+    /** Stündlich vorgebaute Live-Daten (GitHub-Job): Konflikte, Nachrichten, Internet-Ausfälle. */
+    fun live(layer: String): Out {
+        val f = Static.file(layer, maxAgeMin = 10)
+        val text = f.readText()
+        val list = eventsOf(layer, text)
+        return Out(null, list.size, list)
+    }
+
     fun quakes(): Out {
         val a = JSONObject(Http.get("https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/4.5_week.geojson")).getJSONArray("features")
         return ofEvents((0 until a.length()).map { a.getJSONObject(it) }.map { f ->
@@ -458,6 +467,9 @@ object Catalog {
             describe = { Triple(it.optString("name"), if (it.has("bq")) "Radon in Wohnräumen: ${it.optInt("bq")} Bq/m³ (Referenzwert 300)" else "", if (it.optInt("bq") >= 300) 3 else if (it.optInt("bq") >= 100) 2 else 1) },
             fetch = { Static.geo("radon") }),
         Layer("frontline", "Frontverlauf Ukraine", c(0xFFEF4444), "Strahlung & Lage", Render.FILL, defaultOn = false, ttlMin = 360, colorProp = "c", fetch = Sources::frontline),
+        Layer("conflicts", "Konflikte (GDELT)", c(0xFFFF5D8F), "Strahlung & Lage", Render.CIRCLE, onList = true, defaultOn = false, ttlMin = 15, fetch = { Sources.live("conflicts") }),
+        Layer("news", "Nachrichten", c(0xFF5AA9FF), "Strahlung & Lage", Render.CIRCLE, onList = true, defaultOn = false, small = true, ttlMin = 15, fetch = { Sources.live("news") }),
+        Layer("outages", "Internet-Ausfälle (IODA)", c(0xFF94A3B8), "Strahlung & Lage", Render.CIRCLE, onList = true, defaultOn = false, ttlMin = 15, fetch = { Sources.live("outages") }),
         // ---- Militär
         Layer("aircraft", "Militärflugzeuge", c(0xFFFFE066), "Militär", Render.CIRCLE, defaultOn = false, ttlMin = 2, fetch = Sources::aircraft),
         Layer("bases", "Militärbasen", c(0xFFA3E635), "Militär", Render.CIRCLE, defaultOn = false, small = true, cluster = true, ttlMin = 60 * 24 * 30,

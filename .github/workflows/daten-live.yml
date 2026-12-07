@@ -1,0 +1,26 @@
+name: Live-Daten
+# Stündlich: Konflikte (GDELT), Nachrichten und Internet-Ausfälle für die Android-App vorbauen.
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: daten-live
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with: {python-version: "3.12"}
+      - run: pip install httpx pmtiles
+      - run: python tools/build_live_data.py dist/live
+      - name: Release daten aktualisieren
+        env: {GH_TOKEN: "${{ github.token }}"}
+        run: |
+          gh release view daten >/dev/null 2>&1 || gh release create daten --prerelease --latest=false -t "Kartendaten (OSM)" -n "Gebaute Daten für die App."
+          gh release upload daten dist/live/*.gz --clobber
