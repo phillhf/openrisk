@@ -14,7 +14,9 @@ bleibt der letzte Stand.
 """
 from __future__ import annotations
 
+import gzip
 import json
+import os
 import time
 
 import httpx
@@ -52,6 +54,21 @@ def _overpass(http, query: str, out: str = "tags center") -> list[dict]:
             error = type(e).__name__
         time.sleep(4 * (attempt + 1))
     raise RuntimeError(f"Overpass nicht erreichbar ({error})")
+
+
+DATA_URL = "https://github.com/phillhf/openrisk/releases/download/daten/{name}.geojson.gz"
+
+
+def _download(http, name: str) -> list | None:
+    """Fertig gebaute Datei aus dem GitHub-Release "daten" holen (wird monatlich erneuert; klein und schnell)."""
+    try:
+        r = http.get(DATA_URL.format(name=name), timeout=httpx.Timeout(120, connect=20))
+        if r.status_code != 200:
+            return None
+        data = json.loads(gzip.decompress(r.content))
+        return data["features"] if data.get("type") == "FeatureCollection" else None
+    except (httpx.HTTPError, OSError, ValueError, KeyError):
+        return None
 
 
 def _point(el: dict) -> list[float] | None:
@@ -180,6 +197,14 @@ def collect(ctx) -> int:
                                               'nwr["man_made"="water_tap"](area.de););', "tags center")):
         path = geo / f"{name}.geojson"
         if path.exists() and time.time() - path.stat().st_mtime < max_age:
+            continue
+        features = _download(ctx.http, name)
+        if features is not None:
+            _write(path, features)
+            count += len(features)
+            continue
+        if os.environ.get("OPENRISK_ANDROID"):  # Handy: nie selbst bei Overpass abfragen (zu langsam)
+            errors.append(f"{label}: fertige Datei von GitHub nicht erreichbar")
             continue
         try:
             features = parse(_overpass(ctx.http, query, out))
