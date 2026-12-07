@@ -44,3 +44,15 @@ jobs:
           # die APK zusätzlich an das aktuelle Windows-/Linux-Release hängen, damit sie dort sofort zu finden ist
           LATEST=$(gh release view --json tagName -q .tagName 2>/dev/null || true)
           [ -n "$LATEST" ] && [ "$LATEST" != "$TAG" ] && gh release upload "$LATEST" "OpenRisk-Android-${VERSION}.apk" --clobber || true
+      - name: Alte APKs entfernen (es bleibt nur die neueste)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION=$(python3 -c "import re;print(re.search(r'__version__ = \"([^\"]+)\"', open('openrisk/__init__.py').read()).group(1))")
+          KEEP="OpenRisk-Android-${VERSION}.apk"
+          for t in $(gh release list -L 200 --json tagName -q '.[].tagName'); do
+            if [ "$t" != "android-v${VERSION}" ] && [[ "$t" == android-v* ]]; then gh release delete "$t" --cleanup-tag -y || true; continue; fi
+            for a in $(gh release view "$t" --json assets -q '.assets[].name|select(startswith("OpenRisk-Android-") and endswith(".apk"))'); do
+              [ "$a" = "$KEEP" ] || gh release delete-asset "$t" "$a" -y || true
+            done
+          done

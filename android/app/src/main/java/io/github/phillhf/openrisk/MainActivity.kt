@@ -18,6 +18,7 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -28,6 +29,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -38,13 +40,20 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.BottomSheetScaffold
+import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -63,6 +72,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
@@ -86,15 +96,23 @@ import org.maplibre.android.style.layers.PropertyFactory
 import org.maplibre.android.style.sources.GeoJsonSource
 
 private val Bg = Color(0xFF0B0F14)
-private val Panel = Color(0xFF121A23)
-private val Line = Color(0xFF243140)
-private val Muted = Color(0xFF8B9BAD)
+private val Panel = Color(0xFF131C26)
+private val PanelHi = Color(0xFF1A2633)
+private val Line = Color(0xFF263545)
+private val Muted = Color(0xFF93A4B8)
+private val Text1 = Color(0xFFE8EEF5)
 private val SevColor = mapOf(1 to Color(0xFF60A5FA), 2 to Color(0xFFFBBF24), 3 to Color(0xFFF97316), 4 to Color(0xFFEF4444))
+private val SevName = mapOf(1 to "Gering", 2 to "Mittel", 3 to "Hoch", 4 to "Extrem")
 
-private const val STYLE = """{"version":8,"name":"openrisk","sources":{"countries":{"type":"geojson","data":"asset://countries.geojson"}},
-"layers":[{"id":"bg","type":"background","paint":{"background-color":"#0b1620"}},
-{"id":"land","type":"fill","source":"countries","paint":{"fill-color":"#18242f"}},
-{"id":"border","type":"line","source":"countries","paint":{"line-color":"#34495c","line-width":0.8}}]}"""
+private const val STYLE = """{"version":8,"name":"openrisk",
+"glyphs":"https://demotiles.maplibre.org/font/{fontstack}/{range}.pbf",
+"sources":{"countries":{"type":"geojson","data":"asset://countries.geojson"}},
+"layers":[{"id":"bg","type":"background","paint":{"background-color":"#0a141d"}},
+{"id":"land","type":"fill","source":"countries","paint":{"fill-color":"#1a2733"}},
+{"id":"border","type":"line","source":"countries","paint":{"line-color":"#3a5066","line-width":0.8}},
+{"id":"names","type":"symbol","source":"countries","minzoom":2.6,"maxzoom":7,
+ "layout":{"text-field":["get","name"],"text-font":["Open Sans Regular"],"text-size":["interpolate",["linear"],["zoom"],3,10,6,14],"text-max-width":6},
+ "paint":{"text-color":"#7f93a8","text-halo-color":"#0a141d","text-halo-width":1.2}}]}"""
 
 class MainActivity : ComponentActivity() {
     private val model: AppModel by viewModels()
@@ -104,7 +122,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         MapLibre.getInstance(this)
         setContent {
-            MaterialTheme(colorScheme = darkColorScheme(background = Bg, surface = Panel, primary = Color(0xFF3B82F6), onSurface = Color(0xFFE6EDF3))) {
+            MaterialTheme(colorScheme = darkColorScheme(background = Bg, surface = Panel, primary = Color(0xFF4C8DF6), onSurface = Text1)) {
                 Screen(model)
             }
         }
@@ -131,6 +149,9 @@ private fun Screen(model: AppModel) {
     val sheet = rememberBottomSheetScaffoldState()
     val list = Sources.layers.filter { it.onList && model.visible[it.id] == true }
         .flatMap { model.events[it.id].orEmpty() }.sortedWith(compareByDescending<Ev> { it.sev }.thenByDescending { it.time })
+    val total = model.events.values.sumOf { it.size }
+    val newest = model.status.values.maxOfOrNull { it.time } ?: 0L
+    val done = model.status.values.count { it.state == "ok" || it.state == "error" }
 
     LaunchedEffect(model.selected) {
         val e = model.selected ?: return@LaunchedEffect
@@ -138,14 +159,21 @@ private fun Screen(model: AppModel) {
     }
 
     BottomSheetScaffold(
-        scaffoldState = sheet, sheetPeekHeight = 132.dp, containerColor = Bg,
-        sheetContainerColor = Panel, sheetContentColor = Color(0xFFE6EDF3), sheetShadowElevation = 12.dp,
+        scaffoldState = sheet, sheetPeekHeight = 196.dp, containerColor = Bg,
+        sheetContainerColor = Panel, sheetContentColor = Text1, sheetShadowElevation = 16.dp,
+        sheetShape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp),
         sheetContent = {
             Column(Modifier.fillMaxWidth().navigationBarsPadding()) {
-                Text("${list.size} Ereignisse", fontWeight = FontWeight.SemiBold, fontSize = 15.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
-                Text("nach Dringlichkeit, Ebenen oben ein- und ausschalten", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 16.dp))
-                Spacer(Modifier.size(8.dp))
-                LazyColumn(Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
+                Row(Modifier.padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("${list.size} Ereignisse", fontWeight = FontWeight.Bold, fontSize = 18.sp, modifier = Modifier.weight(1f))
+                    for (s in 1..4) {
+                        Box(Modifier.padding(start = 10.dp).size(9.dp).clip(CircleShape).background(SevColor.getValue(s)))
+                        Text(SevName.getValue(s), color = Muted, fontSize = 11.sp, modifier = Modifier.padding(start = 3.dp))
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                HorizontalDivider(color = Line)
+                LazyColumn(Modifier.fillMaxWidth()) {
                     items(list, key = { it.id }) { e -> EventRow(e) { model.selected = e } }
                 }
             }
@@ -153,57 +181,65 @@ private fun Screen(model: AppModel) {
     ) { pad ->
         Box(Modifier.fillMaxSize()) {
             MapPane(model) { map = it }
-            Column(Modifier.statusBarsPadding().padding(top = 8.dp)) {
-                Row(Modifier.padding(horizontal = 12.dp).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Surface(shape = RoundedCornerShape(20.dp), color = Panel.copy(alpha = .92f), border = androidx.compose.foundation.BorderStroke(1.dp, Line)) {
-                        Text("OpenRisk", fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp))
+            Column(Modifier.statusBarsPadding().padding(top = 10.dp)) {
+                Surface(Modifier.padding(horizontal = 12.dp).fillMaxWidth(), shape = RoundedCornerShape(28.dp),
+                    color = Panel.copy(alpha = .96f), border = BorderStroke(1.dp, Line), shadowElevation = 6.dp) {
+                    Row(Modifier.padding(start = 20.dp, end = 6.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("OpenRisk", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                            Text(if (model.refreshing) "Aktualisiere … $done von ${Sources.layers.size}"
+                                else if (newest > 0) "Stand ${ago(newest)} · $total Meldungen" else "noch keine Daten",
+                                color = Muted, fontSize = 12.sp)
+                        }
+                        val angle by rememberInfiniteTransition(label = "spin").animateFloat(0f, 360f,
+                            infiniteRepeatable(tween(900, easing = LinearEasing), RepeatMode.Restart), label = "a")
+                        IconButton(onClick = { model.refresh() }) {
+                            Icon(Icons.Default.Refresh, "Aktualisieren", tint = Text1, modifier = if (model.refreshing) Modifier.rotate(angle) else Modifier)
+                        }
+                        IconButton(onClick = { settings = true }) { Icon(Icons.Default.Settings, "Einstellungen", tint = Text1) }
                     }
-                    Spacer(Modifier.weight(1f))
-                    RoundButton(if (model.refreshing) "…" else "⟳", spinning = model.refreshing) { model.refresh() }
-                    Spacer(Modifier.width(8.dp))
-                    RoundButton("⚙") { settings = true }
                 }
-                Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    for (l in Sources.layers) {
-                        val n = model.events[l.id]?.size ?: 0
-                        val st = model.status[l.id]
-                        FilterChip(
-                            selected = model.visible[l.id] == true, onClick = { model.setVisible(l.id, model.visible[l.id] != true) },
-                            label = { Text(l.label + if (n > 0) " $n" else "", fontSize = 12.sp) },
-                            leadingIcon = { Box(Modifier.size(9.dp).clip(CircleShape).background(if (st?.state == "error" && n == 0) Color(0xFF6B7280) else Color(l.color))) },
-                            colors = FilterChipDefaults.filterChipColors(containerColor = Panel.copy(alpha = .92f), selectedContainerColor = Color(0xFF1E3A5F)),
-                        )
+                Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for (l in Sources.layers) LayerChip(l, model.events[l.id]?.size ?: 0, model.visible[l.id] == true, model.status[l.id]?.state == "error") {
+                        model.setVisible(l.id, model.visible[l.id] != true)
                     }
                 }
             }
             model.selected?.let { e ->
-                Surface(Modifier.align(Alignment.BottomCenter).padding(start = 12.dp, end = 12.dp, bottom = pad.calculateBottomPadding() + 8.dp), shape = RoundedCornerShape(16.dp),
-                    color = Panel, border = androidx.compose.foundation.BorderStroke(1.dp, Line), shadowElevation = 8.dp) {
-                    Column(Modifier.fillMaxWidth().padding(14.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(Modifier.size(10.dp).clip(CircleShape).background(SevColor[e.sev] ?: Muted))
-                            Spacer(Modifier.width(8.dp))
-                            Text(e.title, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                            TextButton(onClick = { model.selected = null }) { Text("✕") }
+                Surface(Modifier.align(Alignment.BottomCenter).padding(start = 12.dp, end = 12.dp, bottom = pad.calculateBottomPadding() + 10.dp),
+                    shape = RoundedCornerShape(20.dp), color = PanelHi, border = BorderStroke(1.dp, Line), shadowElevation = 10.dp) {
+                    Column(Modifier.fillMaxWidth().padding(start = 16.dp, top = 12.dp, bottom = 8.dp, end = 6.dp)) {
+                        Row(verticalAlignment = Alignment.Top) {
+                            Box(Modifier.padding(top = 5.dp).size(10.dp).clip(CircleShape).background(SevColor[e.sev] ?: Muted))
+                            Spacer(Modifier.width(10.dp))
+                            Text(e.title, fontWeight = FontWeight.SemiBold, fontSize = 16.sp, modifier = Modifier.weight(1f))
+                            IconButton(onClick = { model.selected = null }, modifier = Modifier.size(32.dp)) { Icon(Icons.Default.Close, "Schließen", tint = Muted) }
                         }
-                        if (e.text.isNotBlank()) Text(e.text, color = Muted, fontSize = 13.sp)
-                        Text(listOf(e.source, ago(e.time)).filter { it.isNotBlank() }.joinToString(" · "), color = Muted, fontSize = 12.sp)
-                        if (e.url.isNotBlank()) TextButton(onClick = { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(e.url))) }) { Text("Quelle öffnen") }
+                        if (e.text.isNotBlank()) Text(e.text, color = Text1.copy(alpha = .85f), fontSize = 14.sp, modifier = Modifier.padding(start = 20.dp, top = 2.dp, end = 10.dp))
+                        Text(listOf(SevName[e.sev], e.source, ago(e.time)).filterNotNull().filter { it.isNotBlank() }.joinToString(" · "),
+                            color = Muted, fontSize = 12.sp, modifier = Modifier.padding(start = 20.dp, top = 4.dp))
+                        if (e.url.isNotBlank()) TextButton(onClick = { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(e.url))) },
+                            modifier = Modifier.padding(start = 10.dp)) { Text("Quelle öffnen") }
                     }
                 }
             }
         }
     }
-    if (settings) SettingsDialog(model) { settings = false }
+    if (settings) SettingsSheet(model) { settings = false }
 }
 
 @Composable
-private fun RoundButton(label: String, spinning: Boolean = false, onClick: () -> Unit) {
-    val angle by rememberInfiniteTransition(label = "spin").animateFloat(0f, 360f, infiniteRepeatable(tween(1000, easing = LinearEasing), RepeatMode.Restart), label = "a")
-    Surface(Modifier.size(42.dp).clip(CircleShape).clickable(onClick = onClick), shape = CircleShape, color = Panel.copy(alpha = .92f),
-        border = androidx.compose.foundation.BorderStroke(1.dp, Line)) {
-        Box(contentAlignment = Alignment.Center) {
-            Text(label, fontSize = 20.sp, modifier = if (spinning) Modifier.rotate(angle) else Modifier)
+private fun LayerChip(l: Layer, count: Int, on: Boolean, error: Boolean, onClick: () -> Unit) {
+    val c = Color(l.color)
+    Surface(Modifier.clip(RoundedCornerShape(18.dp)).clickable(onClick = onClick), shape = RoundedCornerShape(18.dp),
+        color = if (on) c.copy(alpha = .2f).compositeOver(Panel) else Panel.copy(alpha = .94f),
+        border = BorderStroke(1.dp, if (on) c.copy(alpha = .8f) else Line), shadowElevation = 3.dp) {
+        Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(9.dp).clip(CircleShape).background(if (on) c else Muted.copy(alpha = .5f)))
+            Spacer(Modifier.width(7.dp))
+            Text(l.label, fontSize = 13.sp, color = if (on) Text1 else Muted)
+            if (count > 0) Text("  $count", fontSize = 12.sp, color = if (on) c else Muted.copy(alpha = .7f), fontWeight = FontWeight.SemiBold)
+            else if (error) Text("  !", fontSize = 12.sp, color = Color(0xFFFBBF24), fontWeight = FontWeight.Bold)
         }
     }
 }
@@ -211,57 +247,81 @@ private fun RoundButton(label: String, spinning: Boolean = false, onClick: () ->
 @Composable
 private fun EventRow(e: Ev, onClick: () -> Unit) {
     Column(Modifier.fillMaxWidth().clickable(onClick = onClick)) {
-        Row(Modifier.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(10.dp).clip(CircleShape).background(SevColor[e.sev] ?: Muted))
-            Spacer(Modifier.width(12.dp))
+        Row(Modifier.padding(horizontal = 20.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.width(4.dp).height(38.dp).clip(RoundedCornerShape(2.dp)).background(SevColor[e.sev] ?: Muted))
+            Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
-                Text(e.title, maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = 14.sp)
-                Text(listOf(e.text, e.source, ago(e.time)).filter { it.isNotBlank() }.joinToString(" · "), color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(e.title, maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                Text(listOfNotNull(SevName[e.sev], e.text.ifBlank { null }, e.source).joinToString(" · "), color = Muted, fontSize = 12.sp,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
+            if (e.time > 0) Text(ago(e.time), color = Muted, fontSize = 11.sp, modifier = Modifier.padding(start = 10.dp))
         }
-        HorizontalDivider(color = Line)
+        HorizontalDivider(color = Line.copy(alpha = .6f), modifier = Modifier.padding(start = 38.dp))
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SettingsDialog(model: AppModel, close: () -> Unit) {
+private fun SettingsSheet(model: AppModel, close: () -> Unit) {
     val ctx = LocalContext.current
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok -> model.enableNotify(ok) }
-    AlertDialog(
-        onDismissRequest = close, confirmButton = { TextButton(onClick = close) { Text("Fertig") } },
-        title = { Text("Einstellungen") },
-        text = {
-            Column(Modifier.fillMaxWidth()) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("Warnungen melden")
-                        Text("NINA, KATWARN, MoWaS: neue Meldungen als Benachrichtigung", color = Muted, fontSize = 12.sp)
+    ModalBottomSheet(onDismissRequest = close, containerColor = Panel, contentColor = Text1) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).navigationBarsPadding().padding(horizontal = 20.dp).padding(bottom = 20.dp)) {
+            Text("Einstellungen", fontWeight = FontWeight.Bold, fontSize = 20.sp)
+            Spacer(Modifier.height(16.dp))
+            Surface(shape = RoundedCornerShape(16.dp), color = PanelHi, border = BorderStroke(1.dp, Line)) {
+                Column(Modifier.fillMaxWidth().padding(16.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Warnungen melden", fontWeight = FontWeight.SemiBold)
+                            Text("Neue Meldungen von NINA, KATWARN und MoWaS als Benachrichtigung, auch wenn die App zu ist.", color = Muted, fontSize = 12.sp)
+                        }
+                        Switch(checked = model.notify, onCheckedChange = { on ->
+                            if (on && Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
+                                ask.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            else model.enableNotify(on)
+                        })
                     }
-                    Switch(checked = model.notify, onCheckedChange = { on ->
-                        if (on && Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) ask.launch(Manifest.permission.POST_NOTIFICATIONS)
-                        else model.enableNotify(on)
-                    })
-                }
-                if (model.notify) Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    for ((v, t) in listOf(2 to "ab mittel", 3 to "ab hoch", 4 to "nur extrem")) {
-                        FilterChip(selected = model.notifyMin == v, onClick = { model.chooseNotifyMin(v) }, label = { Text(t, fontSize = 12.sp) })
+                    if (model.notify) {
+                        Text("Melden ab Stufe", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 12.dp, bottom = 6.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            for ((v, t) in listOf(2 to "Mittel", 3 to "Hoch", 4 to "Extrem")) {
+                                FilterChip(selected = model.notifyMin == v, onClick = { model.chooseNotifyMin(v) }, label = { Text(t) })
+                            }
+                        }
                     }
                 }
-                HorizontalDivider(Modifier.padding(vertical = 12.dp), color = Line)
-                Text("Quellen", fontWeight = FontWeight.SemiBold)
-                for (l in Sources.layers) {
-                    val st = model.status[l.id] ?: Status()
-                    val icon = when (st.state) { "ok" -> "✓"; "error" -> "⚠"; "loading" -> "⏳"; else -> "…" }
-                    Text("$icon ${l.label}" + when (st.state) {
-                        "ok" -> " · ${st.count} · ${ago(st.time)}"
-                        "error" -> " · ${st.message.take(80)}"
-                        else -> ""
-                    }, fontSize = 12.sp, color = if (st.state == "error") Color(0xFFFBBF24) else Muted, modifier = Modifier.padding(top = 4.dp))
-                }
-                Text("Version ${ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName}", color = Muted, fontSize = 11.sp, modifier = Modifier.padding(top = 12.dp))
             }
-        },
-    )
+            Spacer(Modifier.height(14.dp))
+            Surface(shape = RoundedCornerShape(16.dp), color = PanelHi, border = BorderStroke(1.dp, Line)) {
+                Column(Modifier.fillMaxWidth().padding(16.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Datenquellen", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                        Button(onClick = { model.refresh() }, enabled = !model.refreshing) { Text(if (model.refreshing) "Lädt …" else "Alle aktualisieren") }
+                    }
+                    for (l in Sources.layers) {
+                        val st = model.status[l.id] ?: Status()
+                        Row(Modifier.padding(top = 10.dp), verticalAlignment = Alignment.Top) {
+                            Box(Modifier.padding(top = 5.dp).size(9.dp).clip(CircleShape).background(Color(l.color)))
+                            Spacer(Modifier.width(10.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(l.label, fontSize = 14.sp)
+                                Text(when (st.state) {
+                                    "ok" -> "${st.count} Einträge · ${ago(st.time)}"
+                                    "loading" -> "lädt …"
+                                    "error" -> "Fehler: ${st.message.take(100)}" + if (st.count > 0) " (letzter Stand ${ago(st.time)})" else ""
+                                    else -> "noch nicht geladen"
+                                }, fontSize = 12.sp, color = if (st.state == "error") Color(0xFFFBBF24) else Muted)
+                            }
+                        }
+                    }
+                }
+            }
+            Text("OpenRisk ${ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName} · quelloffen auf github.com/phillhf/openrisk",
+                color = Muted, fontSize = 11.sp, modifier = Modifier.padding(top = 16.dp))
+        }
+    }
 }
 
 private fun collection(list: List<Ev>): String {
