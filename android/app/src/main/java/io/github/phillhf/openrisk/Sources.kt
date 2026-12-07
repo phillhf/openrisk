@@ -18,7 +18,7 @@ data class Ev(
 )
 
 /** Ergebnis eines Abrufs: GeoJSON für die Karte, Anzahl und (für Listen-Ebenen) die Ereignisse. */
-class Out(val json: String, val count: Int, val list: List<Ev> = emptyList())
+class Out(val json: String?, val count: Int, val list: List<Ev> = emptyList())
 
 enum class Render { CIRCLE, FILL, LINE, RASTER, ARROW }
 
@@ -133,10 +133,10 @@ fun eventsOf(layer: String, json: String): List<Ev> {
 object Static {
     const val BASE = "https://github.com/phillhf/openrisk/releases/download/daten/"
 
-    /** Fertig gebaute Datei aus dem Release "daten" (gespeichert; wird erst nach Tagen erneut geholt). */
-    fun geo(name: String, maxAgeDays: Int = 30): Out {
-        val dir = File(App.dir, "static").apply { mkdirs() }
-        val f = File(dir, "$name.geojson")
+    /** Fertig gebaute Datei aus dem Release "daten" (im Zwischenspeicher; wird erst nach Tagen erneut geholt). */
+    fun file(name: String, maxAgeDays: Int = 30): File {
+        val dir = File(App.dir, "cache").apply { mkdirs() }
+        val f = File(dir, "$name.json")
         if (!f.exists() || System.currentTimeMillis() - f.lastModified() > maxAgeDays * 86_400_000L) {
             try {
                 Http.download("$BASE$name.geojson.gz", f, unzip = true)
@@ -144,9 +144,28 @@ object Static {
                 if (!f.exists()) throw e
             }
         }
-        val text = f.readText()
-        val n = JSONObject(text).getJSONArray("features").length()
-        return Out(text, n)
+        return f
+    }
+
+    /** Ebene aus einer Release-Datei: nichts im Speicher halten, die Karte liest die Datei selbst. */
+    fun geo(name: String, maxAgeDays: Int = 30): Out {
+        val f = file(name, maxAgeDays)
+        var n = 0
+        val needle = "\"Feature\""
+        f.bufferedReader().use { r ->
+            val buf = CharArray(64 * 1024)
+            var tail = ""
+            while (true) {
+                val k = r.read(buf)
+                if (k < 0) break
+                val chunk = tail + String(buf, 0, k)
+                var i = chunk.indexOf(needle)
+                while (i >= 0) { n++; i = chunk.indexOf(needle, i + needle.length) }
+                tail = chunk.takeLast(needle.length - 1)
+            }
+        }
+        f.setLastModified(System.currentTimeMillis())
+        return Out(null, n)
     }
 }
 
@@ -250,7 +269,7 @@ object Sources {
     fun dwdWarnings(): Out {
         val raw = Http.get("https://www.dwd.de/DWD/warnungen/warnapp/json/warnings.json")
         val data = JSONObject(raw.substring(raw.indexOf('(') + 1, raw.lastIndexOf(')')))
-        val cells = JSONObject(Static.geo("dwd_cells", 365).json).getJSONArray("features")
+        val cells = JSONObject(Static.file("dwd_cells", 365).readText()).getJSONArray("features")
         val now = System.currentTimeMillis()
         val levels = mapOf(1 to 2, 2 to 1, 3 to 2, 4 to 3, 5 to 4)
         val colors = mapOf(1 to "#5aa9ff", 2 to "#fde047", 3 to "#fb923c", 4 to "#ef4444")

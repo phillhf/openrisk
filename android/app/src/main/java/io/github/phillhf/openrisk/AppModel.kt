@@ -23,7 +23,9 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     private val prefs = app.getSharedPreferences("openrisk", 0)
     val mapFile = File(File(app.filesDir, "map").apply { mkdirs() }, "world.pmtiles")
 
-    val data = mutableStateMapOf<String, String>()
+    /** Zähler je Ebene: steigt, wenn die Datei der Ebene neu geschrieben wurde (die Karte liest die Datei selbst). */
+    val rev = mutableStateMapOf<String, Int>()
+    fun file(id: String) = File(dir, "$id.json")
     val events = mutableStateMapOf<String, List<Ev>>()
     val status = mutableStateMapOf<String, Status>()
     val visible = mutableStateMapOf<String, Boolean>()
@@ -45,10 +47,10 @@ class AppModel(app: Application) : AndroidViewModel(app) {
             if (l.fetch == null) continue
             val f = File(dir, "${l.id}.json")
             if (f.exists()) try {
-                val text = f.readText()
-                data[l.id] = text
-                if (l.onList) events[l.id] = eventsOf(l.id, text)
-                status[l.id] = Status("ok", "", f.lastModified() / 1000, if (l.onList) events[l.id]!!.size else 0)
+                if (l.onList) events[l.id] = eventsOf(l.id, f.readText())
+                rev[l.id] = 1
+                val old = prefs.getInt("count_${l.id}", 0)
+                status[l.id] = Status("ok", "", f.lastModified() / 1000, if (l.onList) events[l.id]!!.size else old)
             } catch (e: Exception) { f.delete() }
         }
         refresh(force = false)
@@ -56,7 +58,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
 
     fun setVisible(id: String, on: Boolean) {
         visible[id] = on; prefs.edit().putBoolean("vis_$id", on).apply()
-        if (on) Catalog.layers.firstOrNull { it.id == id }?.let { if (it.fetch != null && data[id] == null) viewModelScope.launch { load(it, true) } }
+        if (on) Catalog.layers.firstOrNull { it.id == id }?.let { if (it.fetch != null && rev[id] == null) viewModelScope.launch { load(it, true) } }
     }
 
     fun enableNotify(on: Boolean) {
@@ -69,14 +71,15 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     private suspend fun load(l: Layer, force: Boolean) = withContext(Dispatchers.IO) {
         val fetch = l.fetch ?: return@withContext
         val old = status[l.id]
-        val fresh = old != null && old.state == "ok" && data[l.id] != null && System.currentTimeMillis() / 1000 - old.time < l.ttlMin * 60
+        val fresh = old != null && old.state == "ok" && rev[l.id] != null && System.currentTimeMillis() / 1000 - old.time < l.ttlMin * 60
         if (fresh && !(force && l.ttlMin < 1440)) return@withContext
         status[l.id] = Status("loading", "", old?.time ?: 0, old?.count ?: 0)
         try {
             val out = fetch()
-            File(dir, "${l.id}.json").writeText(out.json)
+            if (out.json != null) File(dir, "${l.id}.json").writeText(out.json)
+            prefs.edit().putInt("count_${l.id}", out.count).apply()
             withContext(Dispatchers.Main) {
-                data[l.id] = out.json
+                rev[l.id] = (rev[l.id] ?: 0) + 1
                 if (l.onList) events[l.id] = out.list
                 status[l.id] = Status("ok", "", System.currentTimeMillis() / 1000, out.count)
             }

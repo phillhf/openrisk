@@ -500,6 +500,7 @@ private fun MapPane(model: AppModel, onMap: (MapLibreMap) -> Unit) {
     var ready by remember { mutableStateOf<MapLibreMap?>(null) }
     var styled by remember { mutableIntStateOf(0) }
     var first by remember { mutableStateOf(true) }
+    val loaded = remember { mutableMapOf<String, Int>() }
     LaunchedEffect(view, model.mapVersion) {
         view.getMapAsync { map ->
             if (first) {
@@ -535,6 +536,7 @@ private fun MapPane(model: AppModel, onMap: (MapLibreMap) -> Unit) {
             }
             map.setStyle(Style.Builder().fromJson(styleJson(ctx, model))) { style ->
                 addOverlays(style)
+                loaded.clear()
                 ready = map
                 styled++
             }
@@ -543,12 +545,15 @@ private fun MapPane(model: AppModel, onMap: (MapLibreMap) -> Unit) {
     // Daten und Sichtbarkeit in die Karte schreiben, sobald sie sich ändern
     ready?.let { map ->
         val sel = model.selected
-        val snapshot = Catalog.layers.associate { it.id to model.data[it.id] }
+        val snapshot = Catalog.layers.associate { it.id to model.rev[it.id] }
         val vis = Catalog.layers.associate { it.id to (model.visible[it.id] == true) }
         LaunchedEffect(snapshot, vis, sel, styled) {
             map.getStyle { style ->
                 for (l in Catalog.layers) {
-                    if (l.fetch != null) style.getSourceAs<GeoJsonSource>("src-${l.id}")?.setGeoJson(snapshot[l.id] ?: EMPTY)
+                    if (l.fetch != null && snapshot[l.id] != null && loaded[l.id] != snapshot[l.id]) {
+                        style.getSourceAs<GeoJsonSource>("src-${l.id}")?.setUri(model.file(l.id).toURI())
+                        loaded[l.id] = snapshot[l.id]!!
+                    }
                     for (id in layerIds(l)) style.getLayer(id)?.setProperties(PropertyFactory.visibility(if (vis[l.id] == true) "visible" else "none"))
                 }
                 style.getSourceAs<GeoJsonSource>("src-sel")?.setGeoJson(if (sel == null) EMPTY else collection(listOf(sel)))
