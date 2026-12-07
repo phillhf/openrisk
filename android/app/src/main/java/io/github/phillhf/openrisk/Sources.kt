@@ -60,35 +60,56 @@ object Http {
         throw last ?: IllegalStateException("unbekannter Fehler")
     }
 
-    /** Datei laden (mit Fortschritt); gzip wird beim Speichern entpackt, wenn unzip gesetzt ist. */
+    /** Datei laden (mit Fortschritt). Große Dateien werden bei Abbrüchen fortgesetzt und auf Vollständigkeit geprüft. */
     fun download(url: String, dest: File, unzip: Boolean = false, onProgress: (Long, Long) -> Unit = { _, _ -> }) {
-        val c = URL(url).openConnection() as HttpURLConnection
-        c.connectTimeout = 20_000
-        c.readTimeout = 60_000
-        c.instanceFollowRedirects = true
-        try {
-            if (c.responseCode != 200) throw IllegalStateException("HTTP ${c.responseCode}")
-            val total = c.contentLengthLong
-            val tmp = File(dest.path + ".dl")
-            var done = 0L
-            c.inputStream.use { raw ->
-                val input = if (unzip) GZIPInputStream(raw.buffered()) else raw
-                tmp.outputStream().use { out ->
-                    val buf = ByteArray(64 * 1024)
-                    while (true) {
-                        val n = input.read(buf)
-                        if (n < 0) break
-                        out.write(buf, 0, n)
-                        done += n
-                        onProgress(done, total)
+        val tmp = File(dest.path + ".dl")
+        if (unzip || !tmp.exists()) tmp.delete()
+        var attempt = 0
+        while (true) {
+            val have = if (unzip) 0L else tmp.length()
+            val c = URL(url).openConnection() as HttpURLConnection
+            c.connectTimeout = 20_000
+            c.readTimeout = 60_000
+            c.instanceFollowRedirects = true
+            try {
+                if (have > 0) c.setRequestProperty("Range", "bytes=$have-")
+                val code = c.responseCode
+                if (code == 416) break // schon vollständig
+                if (code != 200 && code != 206) throw java.io.IOException("HTTP $code")
+                val resumed = code == 206 && have > 0
+                if (!resumed) tmp.delete()
+                val start = if (resumed) have else 0L
+                val total = if (c.contentLengthLong > 0) start + c.contentLengthLong else -1L
+                var done = start
+                c.inputStream.use { raw ->
+                    val input = if (unzip) GZIPInputStream(raw.buffered()) else raw
+                    java.io.FileOutputStream(tmp, resumed).use { out ->
+                        val buf = ByteArray(64 * 1024)
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            out.write(buf, 0, n)
+                            done += n
+                            onProgress(done, total)
+                        }
                     }
                 }
+                if (!unzip && total > 0 && tmp.length() != total) throw java.io.IOException("Download unvollständig (${tmp.length()} von $total Bytes)")
+                break
+            } catch (e: java.io.IOException) {
+                if (++attempt > 15) throw e
+                Thread.sleep(3_000)
+            } finally {
+                c.disconnect()
             }
-            dest.delete()
-            if (!tmp.renameTo(dest)) throw IllegalStateException("Datei konnte nicht gespeichert werden")
-        } finally {
-            c.disconnect()
         }
+        if (dest.name.endsWith(".pmtiles")) {
+            val head = ByteArray(7)
+            tmp.inputStream().use { it.read(head) }
+            if (String(head) != "PMTiles") { tmp.delete(); throw java.io.IOException("Kartendatei beschädigt") }
+        }
+        dest.delete()
+        if (!tmp.renameTo(dest)) throw IllegalStateException("Datei konnte nicht gespeichert werden")
     }
 }
 

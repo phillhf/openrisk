@@ -5,8 +5,8 @@ mkdir -p ergebnisse
 APK=android/app/build/outputs/apk/debug/app-debug.apk
 adb install -r "$APK" || exit 1
 adb logcat -c
-adb shell am start -n io.github.phillhf.openrisk/.MainActivity --ez deu true
-sleep 150
+adb shell am start -n io.github.phillhf.openrisk/.MainActivity --ei map 9 --ef zoom 9.5 --ef lat 52.5 --ef lon 13.4
+sleep 420
 adb exec-out screencap -p > ergebnisse/bildschirm.png
 adb logcat -d > ergebnisse/logcat.txt
 if adb shell pidof io.github.phillhf.openrisk > /dev/null && ! grep -q "FATAL EXCEPTION" ergebnisse/logcat.txt; then

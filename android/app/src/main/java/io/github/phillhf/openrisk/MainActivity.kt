@@ -135,6 +135,7 @@ class MainActivity : ComponentActivity() {
         MapLibre.getInstance(this)
         // Testhilfe für die CI: Offline-Karte laden und alle Ebenen einschalten
         intent.getIntExtra("map", 0).takeIf { it > 0 }?.let { model.chooseMap(it) }
+        if (intent.hasExtra("zoom")) model.testCam = doubleArrayOf(intent.getFloatExtra("lat", 52.5f).toDouble(), intent.getFloatExtra("lon", 13.4f).toDouble(), intent.getFloatExtra("zoom", 9f).toDouble())
         if (intent.getBooleanExtra("deu", false)) { model.testDeu = true; model.toggleDeu() }
         if (intent.getBooleanExtra("all", false)) Catalog.layers.filter { it.render != Render.RASTER }.forEach { model.setVisible(it.id, true) }
         setContent {
@@ -540,7 +541,7 @@ private fun MapPane(model: AppModel, onMap: (MapLibreMap) -> Unit) {
                 map.uiSettings.isCompassEnabled = false
                 map.uiSettings.isAttributionEnabled = true
                 map.uiSettings.setLogoEnabled(false)
-                map.cameraPosition = CameraPosition.Builder().target(LatLng(48.0, 12.0)).zoom(3.4).build()
+                map.cameraPosition = model.testCam?.let { CameraPosition.Builder().target(LatLng(it[0], it[1])).zoom(it[2]).build() } ?: CameraPosition.Builder().target(LatLng(48.0, 12.0)).zoom(3.4).build()
                 map.setMinZoomPreference(1.5)
                 map.addOnMapClickListener { ll ->
                     val pt = map.projection.toScreenLocation(ll)

@@ -42,6 +42,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     val regionFile = File(mapFile.parentFile, "DEU.pmtiles")
     var regionDeu by mutableStateOf(regionFile.exists())
     var testDeu = false
+    var testCam: DoubleArray? = null
 
     init {
         App.dir = app.filesDir
