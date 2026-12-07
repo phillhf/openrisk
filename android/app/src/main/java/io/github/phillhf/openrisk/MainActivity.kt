@@ -135,6 +135,7 @@ class MainActivity : ComponentActivity() {
         MapLibre.getInstance(this)
         // Testhilfe für die CI: Offline-Karte laden und alle Ebenen einschalten
         intent.getIntExtra("map", 0).takeIf { it > 0 }?.let { model.chooseMap(it) }
+        if (intent.getBooleanExtra("deu", false)) model.toggleDeu()
         if (intent.getBooleanExtra("all", false)) Catalog.layers.filter { it.render != Render.RASTER }.forEach { model.setVisible(it.id, true) }
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(background = Bg, surface = Panel, primary = Color(0xFF4C8DF6), onSurface = Text1)) {
@@ -353,10 +354,17 @@ private fun SettingsSheet(model: AppModel, close: () -> Unit) {
                     Text("Offline-Karte", fontWeight = FontWeight.SemiBold)
                     Text("Straßen, Städte und Gelände ohne Netz. Die Datei wird einmal geladen und bleibt auf dem Handy.", color = Muted, fontSize = 12.sp)
                     Spacer(Modifier.height(8.dp))
-                    for ((lv, t) in listOf(0 to "Keine (nur Länderumrisse)", 5 to "Stufe 5 – Länder, Großstädte (15 MB)", 6 to "Stufe 6 – Regionen, Fernstraßen (45 MB)", 7 to "Stufe 7 – mittlere Städte (190 MB)")) {
+                    for ((lv, t) in listOf(0 to "Keine (nur Länderumrisse)", 5 to "Stufe 5 – Länder, Großstädte (15 MB)", 6 to "Stufe 6 – Regionen, Fernstraßen (45 MB)", 7 to "Stufe 7 – mittlere Städte (190 MB)", 8 to "Stufe 8 – Kleinstädte, Landstraßen (570 MB)", 9 to "Stufe 9 – Ortsteile (1,6 GB)")) {
                         Row(Modifier.fillMaxWidth().clickable { model.chooseMap(lv) }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                             androidx.compose.material3.RadioButton(selected = model.mapLevel == lv, onClick = { model.chooseMap(lv) })
                             Text(t, fontSize = 14.sp)
+                        }
+                    }
+                    Row(Modifier.fillMaxWidth().clickable { model.toggleDeu() }.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Switch(checked = model.regionDeu, onCheckedChange = { model.toggleDeu() })
+                        Column(Modifier.padding(start = 12.dp)) {
+                            Text("Deutschland detailliert (bis Stufe 11)", fontSize = 14.sp)
+                            Text("Straßen, Gebäude und Orte bis ins Dorf, zusätzlich zur Weltkarte (285 MB)", color = Muted, fontSize = 12.sp)
                         }
                     }
                     if (model.mapProgress >= 0) {
@@ -412,12 +420,27 @@ private fun layerIds(l: Layer): List<String> = when {
 }
 
 private fun styleJson(ctx: android.content.Context, model: AppModel): String {
-    if (model.mapVersion > 0 && model.mapFile.exists()) {
-        val s = org.json.JSONObject(ctx.assets.open("style-basemap.json").bufferedReader().use { it.readText() })
-        s.getJSONObject("sources").getJSONObject("basemap").put("url", "pmtiles://file://" + model.mapFile.absolutePath)
-        return s.toString()
+    val asset = org.json.JSONObject(ctx.assets.open("style-basemap.json").bufferedReader().use { it.readText() })
+    val hasWorld = model.mapVersion > 0 && model.mapFile.exists()
+    val hasDeu = model.regionFile.exists()
+    if (!hasWorld && !hasDeu) return STYLE
+    val style = if (hasWorld) asset else org.json.JSONObject(STYLE).put("glyphs", asset.getString("glyphs")).put("sprite", asset.getString("sprite"))
+    if (hasWorld) style.getJSONObject("sources").getJSONObject("basemap").put("url", "pmtiles://file://" + model.mapFile.absolutePath)
+    if (hasDeu) {
+        // Land in hoher Detailstufe: erst oberhalb der Weltkarte einblenden, Ebenen der Grundkarte kopieren
+        val src = org.json.JSONObject().put("type", "vector").put("url", "pmtiles://file://" + model.regionFile.absolutePath)
+            .put("minzoom", if (hasWorld) model.mapLevel + 1 else 0).put("attribution", "© OpenStreetMap · Protomaps")
+        style.getJSONObject("sources").put("region-DEU", src)
+        val layers = style.getJSONArray("layers")
+        val base = asset.getJSONArray("layers")
+        for (i in 0 until base.length()) {
+            val l = org.json.JSONObject(base.getJSONObject(i).toString())
+            if (l.getString("type") == "background") continue
+            l.put("id", "DEU-" + l.getString("id")).put("source", "region-DEU")
+            layers.put(l)
+        }
     }
-    return STYLE
+    return style.toString()
 }
 
 private fun arrowBitmap(): android.graphics.Bitmap {

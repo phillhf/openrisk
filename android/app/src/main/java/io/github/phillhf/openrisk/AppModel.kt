@@ -39,6 +39,8 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     var mapProgress by mutableStateOf(-1f)
     var mapError by mutableStateOf("")
     var mapVersion by mutableIntStateOf(if (mapFile.exists()) 1 else 0)
+    val regionFile = File(mapFile.parentFile, "DEU.pmtiles")
+    var regionDeu by mutableStateOf(regionFile.exists())
 
     init {
         App.dir = app.filesDir
@@ -101,6 +103,23 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     }
 
     // ---------------------------------------------------------------- Offline-Karte
+    fun toggleDeu() {
+        if (mapProgress >= 0) return
+        mapError = ""
+        if (regionDeu) { regionFile.delete(); regionDeu = false; mapVersion++; return }
+        mapProgress = 0f
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                Http.download("${Static.BASE}DEU-z11.pmtiles", regionFile) { done, total -> if (total > 0) mapProgress = done.toFloat() / total }
+                withContext(Dispatchers.Main) { regionDeu = true; mapVersion++ }
+            } catch (e: Exception) {
+                mapError = e.message ?: e.javaClass.simpleName
+            } finally {
+                mapProgress = -1f
+            }
+        }
+    }
+
     fun chooseMap(level: Int) {
         if (mapProgress >= 0) return
         mapLevel = level; prefs.edit().putInt("mapLevel", level).apply()
