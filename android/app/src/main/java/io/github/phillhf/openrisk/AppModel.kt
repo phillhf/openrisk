@@ -41,6 +41,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     var mapVersion by mutableIntStateOf(if (mapFile.exists()) 1 else 0)
     val regionFile = File(mapFile.parentFile, "DEU.pmtiles")
     var regionDeu by mutableStateOf(regionFile.exists())
+    var testDeu = false
 
     init {
         App.dir = app.filesDir
@@ -107,6 +108,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         if (mapProgress >= 0) return
         mapError = ""
         if (regionDeu) { regionFile.delete(); regionDeu = false; mapVersion++; return }
+        if (mapLevel == 0 && !mapFile.exists() && System.getProperty("openrisk.test") == null && !testDeu) { mapError = "Bitte zuerst eine Weltkarte wählen, Deutschland wird darüber eingeblendet."; return }
         mapProgress = 0f
         viewModelScope.launch(Dispatchers.IO) {
             try {

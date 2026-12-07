@@ -453,7 +453,7 @@ object Catalog {
             rasterUrl = "https://view.eumetsat.int/geoserver/ows?service=WMS&version=1.3.0&request=GetMap&layers=mtg_fd:ir105_hrfi&styles=&crs=EPSG:3857&width=256&height=256&bbox={bbox-epsg-3857}&format=image/png&transparent=true"),
         Layer("wind", "Wind (Europa)", c(0xFFA7F3D0), "Wetter", Render.ARROW, defaultOn = false, ttlMin = 90, fetch = Sources::wind),
         // ---- Strahlung & Lage
-        Layer("radiation", "Strahlung (DE, BE, weltweit)", c(0xFFA855F7), "Strahlung & Lage", Render.CIRCLE, small = true, ttlMin = 30, fetch = Sources::radiation),
+        Layer("radiation", "Strahlung (DE, BE, weltweit)", c(0xFFA855F7), "Strahlung & Lage", Render.CIRCLE, small = true, cluster = true, ttlMin = 30, fetch = Sources::radiation),
         Layer("radon", "Radon (BfS)", c(0xFFF5D90A), "Strahlung & Lage", Render.FILL, defaultOn = false, ttlMin = 60 * 24 * 30,
             describe = { Triple(it.optString("name"), if (it.has("bq")) "Radon in Wohnräumen: ${it.optInt("bq")} Bq/m³ (Referenzwert 300)" else "", if (it.optInt("bq") >= 300) 3 else if (it.optInt("bq") >= 100) 2 else 1) },
             fetch = { Static.geo("radon") }),

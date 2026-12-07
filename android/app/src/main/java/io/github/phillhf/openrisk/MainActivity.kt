@@ -135,7 +135,7 @@ class MainActivity : ComponentActivity() {
         MapLibre.getInstance(this)
         // Testhilfe für die CI: Offline-Karte laden und alle Ebenen einschalten
         intent.getIntExtra("map", 0).takeIf { it > 0 }?.let { model.chooseMap(it) }
-        if (intent.getBooleanExtra("deu", false)) model.toggleDeu()
+        if (intent.getBooleanExtra("deu", false)) { model.testDeu = true; model.toggleDeu() }
         if (intent.getBooleanExtra("all", false)) Catalog.layers.filter { it.render != Render.RASTER }.forEach { model.setVisible(it.id, true) }
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(background = Bg, surface = Panel, primary = Color(0xFF4C8DF6), onSurface = Text1)) {
