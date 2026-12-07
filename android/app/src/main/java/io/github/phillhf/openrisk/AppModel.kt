@@ -21,7 +21,9 @@ data class Status(val state: String = "idle", val message: String = "", val time
 class AppModel(app: Application) : AndroidViewModel(app) {
     private val dir = File(app.filesDir, "cache").apply { mkdirs() }
     private val prefs = app.getSharedPreferences("openrisk", 0)
-    val mapFile = File(File(app.filesDir, "map").apply { mkdirs() }, "world.pmtiles")
+    private val mapDir = File(app.filesDir, "map").apply { mkdirs() }
+    /** Jede Stufe hat einen eigenen Dateinamen: so verwechselt die Karte nie den Zwischenspeicher einer anderen Datei. */
+    val mapFile get() = File(mapDir, "world-z$mapLevel.pmtiles")
 
     /** Zähler je Ebene: steigt, wenn die Datei der Ebene neu geschrieben wurde (die Karte liest die Datei selbst). */
     val rev = mutableStateMapOf<String, Int>()
@@ -38,14 +40,15 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     var mapLevel by mutableIntStateOf(prefs.getInt("mapLevel", 0))
     var mapProgress by mutableStateOf(-1f)
     var mapError by mutableStateOf("")
-    var mapVersion by mutableIntStateOf(if (mapFile.exists()) 1 else 0)
-    val regionFile = File(mapFile.parentFile, "DEU.pmtiles")
+    var mapVersion by mutableIntStateOf(if (mapLevel > 0 && mapFile.exists()) 1 else 0)
+    val regionFile = File(mapDir, "DEU-z11.pmtiles")
     var regionDeu by mutableStateOf(regionFile.exists())
     var testDeu = false
     var testCam: DoubleArray? = null
 
     init {
         App.dir = app.filesDir
+        File(mapDir, "world.pmtiles").delete(); File(mapDir, "DEU.pmtiles").delete() // alte Dateinamen
         for (l in Catalog.layers) {
             visible[l.id] = prefs.getBoolean("vis_${l.id}", l.defaultOn)
             if (l.fetch == null) continue
@@ -125,21 +128,27 @@ class AppModel(app: Application) : AndroidViewModel(app) {
 
     fun chooseMap(level: Int) {
         if (mapProgress >= 0) return
-        mapLevel = level; prefs.edit().putInt("mapLevel", level).apply()
+        val previous = mapLevel
         mapError = ""
         if (level == 0) {
-            mapFile.delete(); mapVersion++
+            mapLevel = 0; prefs.edit().putInt("mapLevel", 0).apply()
+            mapDir.listFiles { f -> f.name.startsWith("world-z") }?.forEach { it.delete() }
+            mapVersion++
             return
         }
+        mapLevel = level; prefs.edit().putInt("mapLevel", level).apply()
+        if (mapFile.exists()) { mapVersion++; return }
         mapProgress = 0f
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 Http.download("${Static.BASE}world-z$level.pmtiles", mapFile) { done, total ->
                     if (total > 0) mapProgress = done.toFloat() / total
                 }
+                mapDir.listFiles { f -> f.name.startsWith("world-z") && f.name != mapFile.name }?.forEach { it.delete() }
                 withContext(Dispatchers.Main) { mapVersion++ }
             } catch (e: Exception) {
                 mapError = e.message ?: e.javaClass.simpleName
+                mapLevel = previous; prefs.edit().putInt("mapLevel", previous).apply()
             } finally {
                 mapProgress = -1f
             }

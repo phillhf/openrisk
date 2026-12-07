@@ -566,6 +566,10 @@ private fun MapPane(model: AppModel, onMap: (MapLibreMap) -> Unit) {
                 }
                 onMap(map)
             }
+            org.maplibre.android.offline.OfflineManager.getInstance(ctx).clearAmbientCache(object : org.maplibre.android.offline.OfflineManager.FileSourceCallback {
+                override fun onSuccess() {}
+                override fun onError(message: String) {}
+            })
             map.setStyle(Style.Builder().fromJson(styleJson(ctx, model))) { style ->
                 addOverlays(style)
                 loaded.clear()
