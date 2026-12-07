@@ -12,6 +12,8 @@ danach alle 14 Tage; ohne Internet bleibt der letzte Stand.
 """
 from __future__ import annotations
 
+from ..prebuilt import fetch_db
+
 import json
 import logging
 import re
@@ -217,6 +219,12 @@ def collect(ctx) -> int:
     geo_dir = ctx.data_dir / "geo"
     geo_dir.mkdir(parents=True, exist_ok=True)
     FAILED.clear()
+    if not ready(ctx.data_dir) and fetch_db(ctx.http, "cityinfo", geo_dir / "cityinfo.db", VERSION):  # fertig gebaut
+        con = sqlite3.connect(geo_dir / "cityinfo.db")
+        try:
+            return con.execute("SELECT COUNT(*) FROM gemeinden").fetchone()[0]
+        finally:
+            con.close()
     gemeinden, kreise, stand = destatis(ctx.http, geo_dir)
     plates, extra = wikidata_germany(ctx.http)
     for key, kreis in kreise.items():

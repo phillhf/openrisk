@@ -13,6 +13,7 @@ import sqlite3
 import zipfile
 
 from ..places import normalize
+from ..prebuilt import fetch_db
 
 BASE = "https://download.geonames.org/export/dump/"
 ALIAS_MIN_POP = 100_000  # andere Schreibweisen nur für große Städte - sonst wird das Verzeichnis riesig
@@ -88,6 +89,12 @@ def _german_names(geo) -> dict[tuple[str, str], list[tuple[str, float, float]]]:
 def collect(ctx) -> int:
     geo_dir = ctx.data_dir / "geo"
     geo_dir.mkdir(parents=True, exist_ok=True)
+    if not ready(ctx.data_dir) and fetch_db(ctx.http, "places", geo_dir / "places.db", VERSION):  # fertig gebaut: Sekunden statt Minuten
+        con = sqlite3.connect(geo_dir / "places.db")
+        try:
+            return con.execute("SELECT COUNT(*) FROM places").fetchone()[0]
+        finally:
+            con.close()
     iso3, countries = {}, {}
     for line in _lines(ctx.http, "countryInfo.txt", geo_dir):
         if not line.startswith("#"):
