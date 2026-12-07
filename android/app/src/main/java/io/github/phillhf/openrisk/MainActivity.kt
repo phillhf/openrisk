@@ -132,7 +132,7 @@ class MainActivity : ComponentActivity() {
         MapLibre.getInstance(this)
         // Testhilfe für die CI: Offline-Karte laden und alle Ebenen einschalten
         intent.getIntExtra("map", 0).takeIf { it > 0 }?.let { model.chooseMap(it) }
-        if (intent.getBooleanExtra("all", false)) Catalog.layers.forEach { model.setVisible(it.id, true) }
+        if (intent.getBooleanExtra("all", false)) Catalog.layers.filter { it.render != Render.RASTER }.forEach { model.setVisible(it.id, true) }
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(background = Bg, surface = Panel, primary = Color(0xFF4C8DF6), onSurface = Text1)) {
                 Screen(model)
@@ -430,7 +430,7 @@ private fun addOverlays(style: Style) {
         when (r) {
             Render.RASTER -> {
                 style.addSource(RasterSource("src-${l.id}", TileSet("2.2.0", l.rasterUrl!!), 256))
-                style.addLayer(RasterLayer("lyr-${l.id}", "src-${l.id}").withProperties(PropertyFactory.rasterOpacity(0.72f)))
+                style.addLayer(RasterLayer("lyr-${l.id}", "src-${l.id}").withProperties(PropertyFactory.rasterOpacity(0.55f)))
             }
             Render.FILL -> {
                 style.addSource(GeoJsonSource("src-${l.id}", EMPTY))
