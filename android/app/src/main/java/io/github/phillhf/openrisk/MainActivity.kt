@@ -111,7 +111,7 @@ private const val STYLE = """{"version":8,"name":"openrisk",
 {"id":"land","type":"fill","source":"countries","paint":{"fill-color":"#1a2733"}},
 {"id":"border","type":"line","source":"countries","paint":{"line-color":"#3a5066","line-width":0.8}},
 {"id":"names","type":"symbol","source":"countries","minzoom":2.6,"maxzoom":7,
- "layout":{"text-field":["get","name"],"text-font":["Open Sans Regular"],"text-size":["interpolate",["linear"],["zoom"],3,10,6,14],"text-max-width":6},
+ "layout":{"text-field":["get","name"],"text-font":["Open Sans Regular","Arial Unicode MS Regular"],"text-size":["interpolate",["linear"],["zoom"],3,10,6,14],"text-max-width":6},
  "paint":{"text-color":"#7f93a8","text-halo-color":"#0a141d","text-halo-width":1.2}}]}"""
 
 class MainActivity : ComponentActivity() {
