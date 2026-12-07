@@ -36,21 +36,57 @@ class Layer(
 
 object App { lateinit var dir: File }
 
+/** Namensauflösung mit Ausweg: schlägt die des Handys fehl, fragt die App per HTTPS direkt bei Cloudflare/Google nach. */
+object Resolver : okhttp3.Dns {
+    private val cache = java.util.concurrent.ConcurrentHashMap<String, List<java.net.InetAddress>>()
+    override fun lookup(hostname: String): List<java.net.InetAddress> {
+        try { return okhttp3.Dns.SYSTEM.lookup(hostname).also { cache[hostname] = it } } catch (e: java.net.UnknownHostException) {
+            cache[hostname]?.let { return it }
+            val found = doh(hostname)
+            if (found.isEmpty()) throw e
+            cache[hostname] = found
+            return found
+        }
+    }
+
+    private fun doh(host: String): List<java.net.InetAddress> {
+        for (server in listOf("https://1.1.1.1/dns-query", "https://1.0.0.1/dns-query", "https://8.8.8.8/resolve", "https://8.8.4.4/resolve")) {
+            try {
+                val c = URL("$server?name=${URLEncoder.encode(host, "UTF-8")}&type=A").openConnection() as HttpURLConnection
+                c.connectTimeout = 6_000; c.readTimeout = 6_000
+                c.setRequestProperty("Accept", "application/dns-json")
+                val text = try { c.inputStream.bufferedReader().use { it.readText() } } finally { c.disconnect() }
+                val answers = JSONObject(text).optJSONArray("Answer") ?: continue
+                val out = ArrayList<java.net.InetAddress>()
+                for (i in 0 until answers.length()) {
+                    val a = answers.getJSONObject(i)
+                    if (a.optInt("type") == 1) out += java.net.InetAddress.getByName(a.getString("data"))
+                }
+                if (out.isNotEmpty()) return out
+            } catch (e: Exception) { /* nächster Server */ }
+        }
+        return emptyList()
+    }
+}
+
 object Http {
+    private val client = okhttp3.OkHttpClient.Builder()
+        .dns(Resolver)
+        .connectTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
+        .readTimeout(60, java.util.concurrent.TimeUnit.SECONDS)
+        .build()
+
+    private fun request(url: String) = okhttp3.Request.Builder().url(url)
+        .header("User-Agent", "OpenRisk-Android (github.com/phillhf/openrisk)")
+
     fun get(url: String, timeoutMs: Int = 45_000): String {
         var last: Exception? = null
+        val c = client.newBuilder().readTimeout(timeoutMs.toLong(), java.util.concurrent.TimeUnit.MILLISECONDS).build()
         repeat(3) { attempt ->
             try {
-                val c = URL(url).openConnection() as HttpURLConnection
-                c.connectTimeout = 20_000
-                c.readTimeout = timeoutMs
-                c.setRequestProperty("User-Agent", "OpenRisk-Android (github.com/phillhf/openrisk)")
-                c.setRequestProperty("Accept", "application/json, text/plain, */*")
-                try {
-                    if (c.responseCode != 200) throw IllegalStateException("HTTP ${c.responseCode}")
-                    return c.inputStream.bufferedReader().use { it.readText() }
-                } finally {
-                    c.disconnect()
+                c.newCall(request(url).header("Accept", "application/json, text/plain, */*").build()).execute().use { r ->
+                    if (r.code != 200) throw IllegalStateException("HTTP ${r.code}")
+                    return r.body!!.string()
                 }
             } catch (e: Exception) {
                 last = e
@@ -67,40 +103,38 @@ object Http {
         var attempt = 0
         while (true) {
             val have = if (unzip) 0L else tmp.length()
-            val c = URL(url).openConnection() as HttpURLConnection
-            c.connectTimeout = 20_000
-            c.readTimeout = 60_000
-            c.instanceFollowRedirects = true
             try {
-                if (have > 0) c.setRequestProperty("Range", "bytes=$have-")
-                val code = c.responseCode
-                if (code == 416) break // schon vollständig
-                if (code != 200 && code != 206) throw java.io.IOException("HTTP $code")
-                val resumed = code == 206 && have > 0
-                if (!resumed) tmp.delete()
-                val start = if (resumed) have else 0L
-                val total = if (c.contentLengthLong > 0) start + c.contentLengthLong else -1L
-                var done = start
-                c.inputStream.use { raw ->
-                    val input = if (unzip) GZIPInputStream(raw.buffered()) else raw
-                    java.io.FileOutputStream(tmp, resumed).use { out ->
-                        val buf = ByteArray(64 * 1024)
-                        while (true) {
-                            val n = input.read(buf)
-                            if (n < 0) break
-                            out.write(buf, 0, n)
-                            done += n
-                            onProgress(done, total)
+                val rb = request(url)
+                if (have > 0) rb.header("Range", "bytes=$have-")
+                client.newCall(rb.build()).execute().use { r ->
+                    val code = r.code
+                    if (code == 416) return@use
+                    if (code != 200 && code != 206) throw java.io.IOException("HTTP $code")
+                    val resumed = code == 206 && have > 0
+                    if (!resumed) tmp.delete()
+                    val start = if (resumed) have else 0L
+                    val len = r.body!!.contentLength()
+                    val total = if (len > 0) start + len else -1L
+                    var done = start
+                    r.body!!.byteStream().use { raw ->
+                        val input = if (unzip) GZIPInputStream(raw.buffered()) else raw
+                        java.io.FileOutputStream(tmp, resumed).use { out ->
+                            val buf = ByteArray(64 * 1024)
+                            while (true) {
+                                val n = input.read(buf)
+                                if (n < 0) break
+                                out.write(buf, 0, n)
+                                done += n
+                                onProgress(done, total)
+                            }
                         }
                     }
+                    if (!unzip && total > 0 && tmp.length() != total) throw java.io.IOException("Download unvollständig (${tmp.length()} von $total Bytes)")
                 }
-                if (!unzip && total > 0 && tmp.length() != total) throw java.io.IOException("Download unvollständig (${tmp.length()} von $total Bytes)")
                 break
             } catch (e: java.io.IOException) {
                 if (++attempt > 15) throw e
                 Thread.sleep(3_000)
-            } finally {
-                c.disconnect()
             }
         }
         if (dest.name.endsWith(".pmtiles")) {
