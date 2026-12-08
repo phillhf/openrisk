@@ -1,4 +1,4 @@
-"""Kartenpakete je Bundesland (volle Detailstufe 15) für die Android-App, Format wie build_deu_packs.py.
+"""Kartenpakete je Bundesland (volle Detailstufe 15) für die Android-App. Große Dateien werden geteilt, <name>.parts nennt die Teile.
 Grenzen: Natural Earth (gemeinfrei). Aufruf: python tools/build_state_packs.py Zielordner"""
 import sys
 from pathlib import Path
