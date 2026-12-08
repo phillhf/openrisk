@@ -96,6 +96,48 @@ object Http {
         throw last ?: IllegalStateException("unbekannter Fehler")
     }
 
+    /** Große Datei aus mehreren Teilen laden (<name>.parts nennt Teil und Größe); setzt nach Abbrüchen fort. */
+    fun downloadParts(base: String, dest: File, onProgress: (Long, Long) -> Unit) {
+        val parts = get("$base${dest.name}.parts").trim().lines().map { it.substringBefore(' ') to it.substringAfter(' ').trim().toLong() }
+        val total = parts.sumOf { it.second }
+        val tmp = File(dest.path + ".dl")
+        if (tmp.length() > total) tmp.delete()
+        val free = dest.parentFile!!.usableSpace
+        if (free < total - tmp.length() + 200_000_000L)
+            throw java.io.IOException("Zu wenig Speicherplatz: ${(total - tmp.length()) / 100_000_000 / 10.0} GB nötig, ${free / 100_000_000 / 10.0} GB frei")
+        var attempt = 0
+        while (tmp.length() < total) {
+            var offset = tmp.length()
+            val part = parts.first { p -> (offset < p.second).also { if (!it) offset -= p.second } }
+            try {
+                val rb = request(base + part.first)
+                if (offset > 0) rb.header("Range", "bytes=$offset-")
+                client.newCall(rb.build()).execute().use { r ->
+                    if (r.code != (if (offset > 0) 206 else 200)) throw java.io.IOException("HTTP ${r.code}")
+                    r.body!!.byteStream().use { input ->
+                        java.io.FileOutputStream(tmp, true).use { out ->
+                            val buf = ByteArray(64 * 1024)
+                            var done = tmp.length()
+                            while (true) {
+                                val n = input.read(buf)
+                                if (n < 0) break
+                                out.write(buf, 0, n)
+                                done += n
+                                onProgress(done, total)
+                            }
+                        }
+                    }
+                }
+                attempt = 0
+            } catch (e: java.io.IOException) {
+                if (++attempt > 15) throw e
+                Thread.sleep(3_000)
+            }
+        }
+        dest.delete()
+        if (!tmp.renameTo(dest)) throw IllegalStateException("Datei konnte nicht gespeichert werden")
+    }
+
     /** Datei laden (mit Fortschritt). Große Dateien werden bei Abbrüchen fortgesetzt und auf Vollständigkeit geprüft. */
     fun download(url: String, dest: File, unzip: Boolean = false, onProgress: (Long, Long) -> Unit = { _, _ -> }) {
         val tmp = File(dest.path + ".dl")

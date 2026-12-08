@@ -5,7 +5,7 @@ mkdir -p ergebnisse
 APK=android/app/build/outputs/apk/debug/app-debug.apk
 adb install -r "$APK" || exit 1
 adb logcat -c
-adb shell am start -n io.github.phillhf.openrisk/.MainActivity --ei map 6 --ez deu true --ef zoom 11 --ef lat 52.5 --ef lon 13.4
+adb shell am start -n io.github.phillhf.openrisk/.MainActivity --ei map 6 --ez deu true --ef zoom 15 --ef lat 52.17 --ef lon 8.62
 sleep 200
 adb exec-out screencap -p > ergebnisse/bildschirm.png
 adb logcat -d > ergebnisse/logcat.txt

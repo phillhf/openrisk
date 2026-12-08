@@ -41,8 +41,9 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     var mapProgress by mutableStateOf(-1f)
     var mapError by mutableStateOf("")
     var mapVersion by mutableIntStateOf(if (mapLevel > 0 && mapFile.exists()) 1 else 0)
-    val regionFile = File(mapDir, "DEU-z11.pmtiles")
-    var regionDeu by mutableStateOf(regionFile.exists())
+    /** Deutschland-Paket: höchste vorhandene Detailstufe (0 = keins). */
+    var regionLevel by mutableIntStateOf(listOf(15, 13, 11).firstOrNull { File(mapDir, "DEU-z$it.pmtiles").exists() } ?: 0)
+    val regionFile get() = File(mapDir, "DEU-z$regionLevel.pmtiles")
     var testDeu = false
     var testCam: DoubleArray? = null
 
@@ -108,16 +109,18 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     }
 
     // ---------------------------------------------------------------- Offline-Karte
-    fun toggleDeu() {
-        if (mapProgress >= 0) return
+    fun chooseRegion(level: Int) {
+        if (mapProgress >= 0 || level == regionLevel) return
         mapError = ""
-        if (regionDeu) { regionFile.delete(); regionDeu = false; mapVersion++; return }
-        if (mapLevel == 0 && !mapFile.exists() && System.getProperty("openrisk.test") == null && !testDeu) { mapError = "Bitte zuerst eine Weltkarte wählen, Deutschland wird darüber eingeblendet."; return }
+        fun others(keep: String) = mapDir.listFiles { f -> f.name.startsWith("DEU-z") && f.name != keep }?.forEach { it.delete() }
+        if (level == 0) { others(""); regionLevel = 0; mapVersion++; return }
+        if (mapLevel == 0 && !testDeu) { mapError = "Bitte zuerst eine Weltkarte wählen, Deutschland wird darüber eingeblendet."; return }
+        val dest = File(mapDir, "DEU-z$level.pmtiles")
         mapProgress = 0f
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                Http.download("${Static.BASE}DEU-z11.pmtiles", regionFile) { done, total -> if (total > 0) mapProgress = done.toFloat() / total }
-                withContext(Dispatchers.Main) { regionDeu = true; mapVersion++ }
+                Http.downloadParts(Static.BASE, dest) { done, total -> if (total > 0) mapProgress = done.toFloat() / total }
+                withContext(Dispatchers.Main) { regionLevel = level; others(dest.name); mapVersion++ }
             } catch (e: Exception) {
                 mapError = e.message ?: e.javaClass.simpleName
             } finally {

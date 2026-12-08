@@ -136,7 +136,7 @@ class MainActivity : ComponentActivity() {
         // Testhilfe für die CI: Offline-Karte laden und alle Ebenen einschalten
         intent.getIntExtra("map", 0).takeIf { it > 0 }?.let { model.chooseMap(it) }
         if (intent.hasExtra("zoom")) model.testCam = doubleArrayOf(intent.getFloatExtra("lat", 52.5f).toDouble(), intent.getFloatExtra("lon", 13.4f).toDouble(), intent.getFloatExtra("zoom", 9f).toDouble())
-        if (intent.getBooleanExtra("deu", false)) { model.testDeu = true; model.toggleDeu() }
+        if (intent.getBooleanExtra("deu", false)) { model.testDeu = true; model.chooseRegion(13) }
         if (intent.getBooleanExtra("all", false)) Catalog.layers.filter { it.render != Render.RASTER }.forEach { model.setVisible(it.id, true) }
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(background = Bg, surface = Panel, primary = Color(0xFF4C8DF6), onSurface = Text1)) {
@@ -361,11 +361,17 @@ private fun SettingsSheet(model: AppModel, close: () -> Unit) {
                             Text(t, fontSize = 14.sp)
                         }
                     }
-                    Row(Modifier.fillMaxWidth().clickable { model.toggleDeu() }.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Switch(checked = model.regionDeu, onCheckedChange = { model.toggleDeu() })
-                        Column(Modifier.padding(start = 12.dp)) {
-                            Text("Deutschland detailliert (bis Stufe 11)", fontSize = 14.sp)
-                            Text("Straßen, Gebäude und Orte bis ins Dorf, zusätzlich zur Weltkarte (285 MB)", color = Muted, fontSize = 12.sp)
+                    Text("Deutschland zusätzlich, für nahes Heranzoomen", fontSize = 14.sp, modifier = Modifier.padding(top = 10.dp))
+                    val deu = buildList {
+                        add(0 to "Kein Deutschland-Paket")
+                        if (model.regionLevel == 11) add(11 to "Alt: grob, bis Stufe 11 (285 MB)")
+                        add(13 to "Straßen und Orte, ohne Häuser (1,4 GB)")
+                        add(15 to "Alles mit allen Straßen und Häusern (5,8 GB)")
+                    }
+                    for ((lv, t) in deu) {
+                        Row(Modifier.fillMaxWidth().clickable { model.chooseRegion(lv) }.padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                            androidx.compose.material3.RadioButton(selected = model.regionLevel == lv, onClick = { model.chooseRegion(lv) })
+                            Text(t, fontSize = 14.sp)
                         }
                     }
                     if (model.mapProgress >= 0) {
@@ -423,7 +429,7 @@ private fun layerIds(l: Layer): List<String> = when {
 private fun styleJson(ctx: android.content.Context, model: AppModel): String {
     val asset = org.json.JSONObject(ctx.assets.open("style-basemap.json").bufferedReader().use { it.readText() })
     val hasWorld = model.mapVersion > 0 && model.mapFile.exists()
-    val hasDeu = model.regionFile.exists()
+    val hasDeu = model.regionLevel > 0 && model.regionFile.exists()
     if (!hasWorld && !hasDeu) return STYLE
     val style = if (hasWorld) asset else org.json.JSONObject(STYLE).put("glyphs", asset.getString("glyphs")).put("sprite", asset.getString("sprite"))
     if (hasWorld) style.getJSONObject("sources").getJSONObject("basemap").put("url", "pmtiles://file://" + model.mapFile.absolutePath)
