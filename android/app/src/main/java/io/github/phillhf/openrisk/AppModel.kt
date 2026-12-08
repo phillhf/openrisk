@@ -42,8 +42,8 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     private val dir = File(app.filesDir, "cache").apply { mkdirs() }
     private val prefs = app.getSharedPreferences("openrisk", 0)
     private val mapDir = File(app.filesDir, "map").apply { mkdirs() }
-    /** Jede Stufe hat einen eigenen Dateinamen: so verwechselt die Karte nie den Zwischenspeicher einer anderen Datei. */
-    val mapFile get() = File(mapDir, "world-z$mapLevel.pmtiles")
+    /** Grobe Weltkarte (Länder, Hauptstädte); wird beim ersten Start von selbst geladen. */
+    val mapFile = File(mapDir, "world-z5.pmtiles")
 
     /** Zähler je Ebene: steigt, wenn die Datei der Ebene neu geschrieben wurde (die Karte liest die Datei selbst). */
     val rev = mutableStateMapOf<String, Int>()
@@ -57,41 +57,41 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     var notifyMin by mutableStateOf(prefs.getInt("notifyMin", 3))
 
     // Offline-Karte
-    var mapLevel by mutableIntStateOf(prefs.getInt("mapLevel", 0))
     var mapProgress by mutableStateOf(-1f)
+    var mapBusy by mutableStateOf("") // Name des Pakets, das gerade lädt
+    var mapStep by mutableStateOf("")
     var mapError by mutableStateOf("")
-    var mapVersion by mutableIntStateOf(if (mapLevel > 0 && mapFile.exists()) 1 else 0)
-    /** Deutschland-Paket: höchste vorhandene Detailstufe (0 = keins). */
-    var regionLevel by mutableIntStateOf(listOf(15, 13, 11).firstOrNull { File(mapDir, "DEU-z$it.pmtiles").exists() } ?: 0)
-    val regionFile get() = File(mapDir, "DEU-z$regionLevel.pmtiles")
-    var testDeu = false
+    var mapVersion by mutableIntStateOf(if (mapFile.exists()) 1 else 0)
 
-    /** Geladene Bundesländer (ISO-Kürzel). */
+    /** Geladene Bundesländer (DE-NW …) und andere Länder (ISO3). */
     var states by mutableStateOf(STATES.map { it.first }.filter { File(mapDir, "$it.pmtiles").exists() })
+    var countries by mutableStateOf(mapDir.list().orEmpty().filter { it.startsWith("land-") && it.endsWith(".pmtiles") }
+        .map { it.removePrefix("land-").removeSuffix(".pmtiles") })
     fun stateFile(code: String) = File(mapDir, "$code.pmtiles")
+    fun countryFile(iso: String) = File(mapDir, "land-$iso.pmtiles")
 
-    fun toggleState(code: String) {
-        if (mapProgress >= 0) return
-        mapError = ""
-        if (code in states) { stateFile(code).delete(); states = states - code; mapVersion++; return }
-        if (mapLevel == 0 && !testDeu) { mapError = "Bitte zuerst eine Weltkarte wählen, das Bundesland wird darüber eingeblendet."; return }
-        mapProgress = 0f
-        viewModelScope.launch(Dispatchers.IO) {
-            try {
-                Http.downloadParts(Static.BASE, stateFile(code)) { done, total -> if (total > 0) mapProgress = done.toFloat() / total }
-                withContext(Dispatchers.Main) { states = states + code; mapVersion++ }
-            } catch (e: Exception) {
-                mapError = e.message ?: e.javaClass.simpleName
-            } finally {
-                mapProgress = -1f
-            }
-        }
+    /** Alle Länder außer Deutschland (das gibt es je Bundesland): Kürzel und Name. */
+    val allCountries: List<Pair<String, String>> by lazy {
+        val f = geo()
+        (0 until f.length()).map { f.getJSONObject(it).getJSONObject("properties") }
+            .map { it.getString("iso") to it.getString("name") }.filter { it.first != "DEU" }.sortedBy { it.second }
     }
+
+    private fun geo() = org.json.JSONObject(getApplication<Application>().assets.open("countries.geojson").bufferedReader().use { it.readText() }).getJSONArray("features")
+
+    private fun polygons(iso: String): List<Polygon> {
+        val f = geo()
+        val g = (0 until f.length()).map { f.getJSONObject(it) }.first { it.getJSONObject("properties").getString("iso") == iso }.getJSONObject("geometry")
+        val c = g.getJSONArray("coordinates")
+        val list = if (g.getString("type") == "Polygon") listOf(c) else (0 until c.length()).map { c.getJSONArray(it) }
+        return list.map { p -> (0 until p.length()).map { r -> val ring = p.getJSONArray(r)
+            (0 until ring.length()).map { val pt = ring.getJSONArray(it); doubleArrayOf(pt.getDouble(0), pt.getDouble(1)) } } }
+    }
+
     var testCam: DoubleArray? = null
 
     init {
         App.dir = app.filesDir
-        File(mapDir, "world.pmtiles").delete(); File(mapDir, "DEU.pmtiles").delete() // alte Dateinamen
         for (l in Catalog.layers) {
             visible[l.id] = prefs.getBoolean("vis_${l.id}", l.defaultOn)
             if (l.fetch == null) continue
@@ -104,6 +104,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
             } catch (e: Exception) { f.delete() }
         }
         refresh(force = false)
+        loadWorld()
     }
 
     fun setVisible(id: String, on: Boolean) {
@@ -151,52 +152,50 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     }
 
     // ---------------------------------------------------------------- Offline-Karte
-    fun chooseRegion(level: Int) {
-        if (mapProgress >= 0 || level == regionLevel) return
-        mapError = ""
-        fun others(keep: String) = mapDir.listFiles { f -> f.name.startsWith("DEU-z") && f.name != keep }?.forEach { it.delete() }
-        if (level == 0) { others(""); regionLevel = 0; mapVersion++; return }
-        if (mapLevel == 0 && !testDeu) { mapError = "Bitte zuerst eine Weltkarte wählen, Deutschland wird darüber eingeblendet."; return }
-        val dest = File(mapDir, "DEU-z$level.pmtiles")
-        mapProgress = 0f
-        viewModelScope.launch(Dispatchers.IO) {
+    private fun job(name: String, work: () -> Unit, done: () -> Unit) {
+        if (mapProgress >= 0) return
+        mapError = ""; mapStep = ""; mapBusy = name; mapProgress = 0f
+        viewModelScope.launch {
             try {
-                Http.downloadParts(Static.BASE, dest) { done, total -> if (total > 0) mapProgress = done.toFloat() / total }
-                withContext(Dispatchers.Main) { regionLevel = level; others(dest.name); mapVersion++ }
-            } catch (e: Exception) {
-                mapError = e.message ?: e.javaClass.simpleName
+                withContext(Dispatchers.IO) { work() }
+                done(); mapVersion++
+            } catch (e: Throwable) {
+                mapError = if (e is OutOfMemoryError) "Dieses Land ist zu groß für den Arbeitsspeicher des Geräts." else e.message ?: e.javaClass.simpleName
             } finally {
-                mapProgress = -1f
+                mapProgress = -1f; mapBusy = ""; mapStep = ""
             }
         }
     }
 
-    fun chooseMap(level: Int) {
+    private fun report(done: Long, total: Long) {
+        if (total > 0) { mapProgress = done.toFloat() / total; mapStep = "%.2f von %.2f GB".format(done / 1e9, total / 1e9) }
+    }
+
+    fun loadWorld() {
+        if (mapFile.exists()) { removeOld(); return }
+        job("Weltkarte", { Http.download("${Static.BASE}world-z5.pmtiles", mapFile) { d, t -> report(d, t) } }) { removeOld() }
+    }
+
+    /** Pakete früherer Versionen (Zoomstufen, ganz Deutschland) belegen nur Speicher. */
+    private fun removeOld() {
+        mapDir.listFiles { f -> f.name != mapFile.name && (f.name.startsWith("world") || f.name.startsWith("DEU")) }?.forEach { it.delete() }
+    }
+
+    fun toggleState(code: String) {
         if (mapProgress >= 0) return
-        val previous = mapLevel
-        mapError = ""
-        if (level == 0) {
-            mapLevel = 0; prefs.edit().putInt("mapLevel", 0).apply()
-            mapDir.listFiles { f -> f.name.startsWith("world-z") }?.forEach { it.delete() }
-            mapVersion++
-            return
-        }
-        mapLevel = level; prefs.edit().putInt("mapLevel", level).apply()
-        if (mapFile.exists()) { mapVersion++; return }
-        mapProgress = 0f
-        viewModelScope.launch(Dispatchers.IO) {
-            try {
-                Http.download("${Static.BASE}world-z$level.pmtiles", mapFile) { done, total ->
-                    if (total > 0) mapProgress = done.toFloat() / total
-                }
-                mapDir.listFiles { f -> f.name.startsWith("world-z") && f.name != mapFile.name }?.forEach { it.delete() }
-                withContext(Dispatchers.Main) { mapVersion++ }
-            } catch (e: Exception) {
-                mapError = e.message ?: e.javaClass.simpleName
-                mapLevel = previous; prefs.edit().putInt("mapLevel", previous).apply()
-            } finally {
-                mapProgress = -1f
-            }
-        }
+        if (code in states) { stateFile(code).delete(); states = states - code; mapVersion++; return }
+        val name = STATES.first { it.first == code }.second
+        job(name, { Http.downloadParts(Static.BASE, stateFile(code)) { d, t -> report(d, t) } }) { states = states + code }
+    }
+
+    fun addCountry(iso: String) {
+        if (iso in countries) return
+        val name = allCountries.firstOrNull { it.first == iso }?.second ?: iso
+        job(name, { MapExtract.extract(Http.client, polygons(iso), countryFile(iso), say = { mapStep = it }) { d, t -> report(d, t) } }) { countries = countries + iso }
+    }
+
+    fun removeCountry(iso: String) {
+        if (mapProgress >= 0) return
+        countryFile(iso).delete(); countries = countries - iso; mapVersion++
     }
 }

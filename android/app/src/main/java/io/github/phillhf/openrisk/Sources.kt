@@ -70,7 +70,7 @@ object Resolver : okhttp3.Dns {
 }
 
 object Http {
-    private val client = okhttp3.OkHttpClient.Builder()
+    val client = okhttp3.OkHttpClient.Builder()
         .dns(Resolver)
         .connectTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
         .readTimeout(60, java.util.concurrent.TimeUnit.SECONDS)

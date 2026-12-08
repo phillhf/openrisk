@@ -6,6 +6,7 @@
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
 
     <application
+        android:largeHeap="true"
         android:label="OpenRisk"
         android:theme="@style/Theme.OpenRisk"
         android:icon="@mipmap/ic_launcher"

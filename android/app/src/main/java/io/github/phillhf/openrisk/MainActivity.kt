@@ -1,5 +1,6 @@
 package io.github.phillhf.openrisk
 
+import androidx.lifecycle.lifecycleScope
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -134,10 +135,13 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         MapLibre.getInstance(this)
         // Testhilfe für die CI: Offline-Karte laden und alle Ebenen einschalten
-        intent.getIntExtra("map", 0).takeIf { it > 0 }?.let { model.chooseMap(it) }
         if (intent.hasExtra("zoom")) model.testCam = doubleArrayOf(intent.getFloatExtra("lat", 52.5f).toDouble(), intent.getFloatExtra("lon", 13.4f).toDouble(), intent.getFloatExtra("zoom", 9f).toDouble())
-        if (intent.getBooleanExtra("deu", false)) { model.testDeu = true; model.chooseRegion(13) }
-        intent.getStringExtra("land")?.let { model.testDeu = true; model.toggleState(it) }
+        // wartet, bis die Weltkarte da ist
+        val land = intent.getStringExtra("land")
+        if (land != null) lifecycleScope.launch {
+            while (model.mapProgress >= 0) kotlinx.coroutines.delay(1000)
+            if (land.startsWith("DE-")) model.toggleState(land) else model.addCountry(land)
+        }
         if (intent.getBooleanExtra("all", false)) Catalog.layers.filter { it.render != Render.RASTER }.forEach { model.setVisible(it.id, true) }
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(background = Bg, surface = Panel, primary = Color(0xFF4C8DF6), onSurface = Text1)) {
@@ -161,6 +165,8 @@ private fun ago(t: Long): String {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun Screen(model: AppModel) {
+    // Bildschirm bleibt an, solange eine Karte lädt
+    androidx.compose.ui.platform.LocalView.current.keepScreenOn = model.mapProgress >= 0
     val ctx = LocalContext.current
     var map by remember { mutableStateOf<MapLibreMap?>(null) }
     var settings by remember { mutableStateOf(false) }
@@ -354,45 +360,61 @@ private fun SettingsSheet(model: AppModel, close: () -> Unit) {
             Surface(shape = RoundedCornerShape(16.dp), color = PanelHi, border = BorderStroke(1.dp, Line)) {
                 Column(Modifier.fillMaxWidth().padding(16.dp)) {
                     Text("Offline-Karte", fontWeight = FontWeight.SemiBold)
-                    Text("Straßen, Städte und Gelände ohne Netz. Die Datei wird einmal geladen und bleibt auf dem Handy.", color = Muted, fontSize = 12.sp)
-                    Spacer(Modifier.height(8.dp))
-                    for ((lv, t) in listOf(0 to "Keine (nur Länderumrisse)", 5 to "Stufe 5 – Länder, Großstädte (15 MB)", 6 to "Stufe 6 – Regionen, Fernstraßen (45 MB)", 7 to "Stufe 7 – mittlere Städte (190 MB)", 8 to "Stufe 8 – Kleinstädte, Landstraßen (570 MB)", 9 to "Stufe 9 – Ortsteile (1,6 GB)")) {
-                        Row(Modifier.fillMaxWidth().clickable { model.chooseMap(lv) }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                            androidx.compose.material3.RadioButton(selected = model.mapLevel == lv, onClick = { model.chooseMap(lv) })
-                            Text(t, fontSize = 14.sp)
-                        }
+                    Text("Die grobe Weltkarte ist immer dabei. Dazu lädst du Länder mit allen Straßen und Häusern; sie funktionieren ohne Netz.", color = Muted, fontSize = 12.sp)
+                    if (model.mapProgress >= 0) {
+                        androidx.compose.material3.LinearProgressIndicator(progress = { model.mapProgress }, modifier = Modifier.fillMaxWidth().padding(top = 10.dp))
+                        Text("Lade ${model.mapBusy} … ${(model.mapProgress * 100).toInt()} % ${model.mapStep}", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
+                        Text("Bitte die App offen lassen. Nach einem Abbruch geht es beim nächsten Antippen weiter.", color = Muted, fontSize = 12.sp)
                     }
-                    Text("Deutschland zusätzlich, für nahes Heranzoomen", fontSize = 14.sp, modifier = Modifier.padding(top = 10.dp))
-                    val deu = buildList {
-                        add(0 to "Kein Deutschland-Paket")
-                        if (model.regionLevel == 11) add(11 to "Alt: grob, bis Stufe 11 (285 MB)")
-                        add(13 to "Straßen und Orte, ohne Häuser (1,4 GB)")
-                        add(15 to "Alles mit allen Straßen und Häusern (5,8 GB)")
-                    }
-                    for ((lv, t) in deu) {
-                        Row(Modifier.fillMaxWidth().clickable { model.chooseRegion(lv) }.padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                            androidx.compose.material3.RadioButton(selected = model.regionLevel == lv, onClick = { model.chooseRegion(lv) })
-                            Text(t, fontSize = 14.sp)
-                        }
-                    }
-                    Text("Oder nur einzelne Bundesländer, mit allen Straßen und Häusern", fontSize = 14.sp, modifier = Modifier.padding(top = 10.dp))
+                    if (model.mapError.isNotBlank()) Text("Fehler: ${model.mapError}", color = Color(0xFFFBBF24), fontSize = 12.sp)
+                    if (!model.mapFile.exists() && model.mapProgress < 0) androidx.compose.material3.TextButton(onClick = { model.loadWorld() }) { Text("Weltkarte laden (15 MB)") }
+
+                    Text("Deutschland", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 14.dp))
                     for ((code, name, size) in STATES) {
                         Row(Modifier.fillMaxWidth().clickable { model.toggleState(code) }, verticalAlignment = Alignment.CenterVertically) {
                             androidx.compose.material3.Checkbox(checked = code in model.states, onCheckedChange = { model.toggleState(code) })
                             Text("$name ($size)", fontSize = 14.sp)
                         }
                     }
-                    if (model.mapProgress >= 0) {
-                        androidx.compose.material3.LinearProgressIndicator(progress = { model.mapProgress }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
-                        Text("Lade Karte … ${(model.mapProgress * 100).toInt()} %", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
-                    } else if (model.mapVersion > 0 && model.mapLevel > 0) Text("✓ Karte geladen", color = Muted, fontSize = 12.sp)
-                    if (model.mapError.isNotBlank()) Text("Fehler: ${model.mapError}", color = Color(0xFFFBBF24), fontSize = 12.sp)
+
+                    Text("Andere Länder", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 14.dp))
+                    for (iso in model.countries) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            val name = model.allCountries.firstOrNull { it.first == iso }?.second ?: iso
+                            Text("$name (%.2f GB)".format(model.countryFile(iso).length() / 1e9), fontSize = 14.sp, modifier = Modifier.weight(1f))
+                            androidx.compose.material3.TextButton(onClick = { model.removeCountry(iso) }) { Text("Löschen") }
+                        }
+                    }
+                    var pick by remember { mutableStateOf(false) }
+                    androidx.compose.material3.OutlinedButton(onClick = { pick = true }, enabled = model.mapProgress < 0) { Text("Land hinzufügen") }
+                    if (pick) CountryDialog(model) { pick = false }
                 }
             }
             Text("OpenRisk ${ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName} · quelloffen auf github.com/phillhf/openrisk",
                 color = Muted, fontSize = 11.sp, modifier = Modifier.padding(top = 16.dp))
         }
     }
+}
+
+@Composable
+private fun CountryDialog(model: AppModel, close: () -> Unit) {
+    var query by remember { mutableStateOf("") }
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = close,
+        confirmButton = { androidx.compose.material3.TextButton(onClick = close) { Text("Abbrechen") } },
+        title = { Text("Land hinzufügen") },
+        text = {
+            Column {
+                androidx.compose.material3.OutlinedTextField(value = query, onValueChange = { query = it }, label = { Text("Suchen") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                androidx.compose.foundation.lazy.LazyColumn(Modifier.fillMaxWidth().height(360.dp)) {
+                    val found = model.allCountries.filter { it.first !in model.countries && it.second.contains(query.trim(), ignoreCase = true) }
+                    items(found.size) { i ->
+                        Text(found[i].second, fontSize = 15.sp, modifier = Modifier.fillMaxWidth().clickable { model.addCountry(found[i].first); close() }.padding(vertical = 12.dp))
+                    }
+                }
+            }
+        },
+    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -436,9 +458,9 @@ private fun layerIds(l: Layer): List<String> = when {
 
 private fun styleJson(ctx: android.content.Context, model: AppModel): String {
     val asset = org.json.JSONObject(ctx.assets.open("style-basemap.json").bufferedReader().use { it.readText() })
-    val hasWorld = model.mapVersion > 0 && model.mapFile.exists()
+    val hasWorld = model.mapFile.exists()
     val regions = buildList {
-        if (model.regionLevel > 0 && model.regionFile.exists()) add("DEU" to model.regionFile)
+        model.countries.forEach { if (model.countryFile(it).exists()) add(it to model.countryFile(it)) }
         model.states.forEach { if (model.stateFile(it).exists()) add(it to model.stateFile(it)) }
     }
     if (!hasWorld && regions.isEmpty()) return STYLE
@@ -448,7 +470,7 @@ private fun styleJson(ctx: android.content.Context, model: AppModel): String {
     for ((key, file) in regions) {
         // Gebiet in hoher Detailstufe: erst oberhalb der Weltkarte einblenden, Ebenen der Grundkarte kopieren
         val src = org.json.JSONObject().put("type", "vector").put("url", "pmtiles://file://" + file.absolutePath)
-            .put("minzoom", if (hasWorld) model.mapLevel + 1 else 0).put("attribution", "© OpenStreetMap · Protomaps")
+            .put("minzoom", if (hasWorld) 6 else 0).put("attribution", "© OpenStreetMap · Protomaps")
         style.getJSONObject("sources").put("region-$key", src)
         val layers = style.getJSONArray("layers")
         for (i in 0 until base.length()) {
