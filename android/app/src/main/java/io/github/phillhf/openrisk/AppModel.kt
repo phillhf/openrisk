@@ -15,6 +15,26 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
+/** Bundesland-Pakete: Kürzel, Name, Größe. */
+val STATES = listOf(
+    Triple("DE-BW", "Baden-Württemberg", "857 MB"),
+    Triple("DE-BY", "Bayern", "1,3 GB"),
+    Triple("DE-BE", "Berlin", "93 MB"),
+    Triple("DE-BB", "Brandenburg", "421 MB"),
+    Triple("DE-HB", "Bremen", "56 MB"),
+    Triple("DE-HH", "Hamburg", "77 MB"),
+    Triple("DE-HE", "Hessen", "559 MB"),
+    Triple("DE-MV", "Mecklenburg-Vorpommern", "249 MB"),
+    Triple("DE-NI", "Niedersachsen", "888 MB"),
+    Triple("DE-NW", "Nordrhein-Westfalen", "1,2 GB"),
+    Triple("DE-RP", "Rheinland-Pfalz", "565 MB"),
+    Triple("DE-SL", "Saarland", "110 MB"),
+    Triple("DE-SN", "Sachsen", "438 MB"),
+    Triple("DE-ST", "Sachsen-Anhalt", "320 MB"),
+    Triple("DE-SH", "Schleswig-Holstein", "289 MB"),
+    Triple("DE-TH", "Thüringen", "328 MB"),
+)
+
 /** Stand einer Ebene: wartet, lädt, fertig oder Fehler. */
 data class Status(val state: String = "idle", val message: String = "", val time: Long = 0, val count: Int = 0)
 
@@ -45,6 +65,28 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     var regionLevel by mutableIntStateOf(listOf(15, 13, 11).firstOrNull { File(mapDir, "DEU-z$it.pmtiles").exists() } ?: 0)
     val regionFile get() = File(mapDir, "DEU-z$regionLevel.pmtiles")
     var testDeu = false
+
+    /** Geladene Bundesländer (ISO-Kürzel). */
+    var states by mutableStateOf(STATES.map { it.first }.filter { File(mapDir, "$it.pmtiles").exists() })
+    fun stateFile(code: String) = File(mapDir, "$code.pmtiles")
+
+    fun toggleState(code: String) {
+        if (mapProgress >= 0) return
+        mapError = ""
+        if (code in states) { stateFile(code).delete(); states = states - code; mapVersion++; return }
+        if (mapLevel == 0 && !testDeu) { mapError = "Bitte zuerst eine Weltkarte wählen, das Bundesland wird darüber eingeblendet."; return }
+        mapProgress = 0f
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                Http.downloadParts(Static.BASE, stateFile(code)) { done, total -> if (total > 0) mapProgress = done.toFloat() / total }
+                withContext(Dispatchers.Main) { states = states + code; mapVersion++ }
+            } catch (e: Exception) {
+                mapError = e.message ?: e.javaClass.simpleName
+            } finally {
+                mapProgress = -1f
+            }
+        }
+    }
     var testCam: DoubleArray? = null
 
     init {

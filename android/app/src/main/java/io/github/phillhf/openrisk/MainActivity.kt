@@ -137,6 +137,7 @@ class MainActivity : ComponentActivity() {
         intent.getIntExtra("map", 0).takeIf { it > 0 }?.let { model.chooseMap(it) }
         if (intent.hasExtra("zoom")) model.testCam = doubleArrayOf(intent.getFloatExtra("lat", 52.5f).toDouble(), intent.getFloatExtra("lon", 13.4f).toDouble(), intent.getFloatExtra("zoom", 9f).toDouble())
         if (intent.getBooleanExtra("deu", false)) { model.testDeu = true; model.chooseRegion(13) }
+        intent.getStringExtra("land")?.let { model.testDeu = true; model.toggleState(it) }
         if (intent.getBooleanExtra("all", false)) Catalog.layers.filter { it.render != Render.RASTER }.forEach { model.setVisible(it.id, true) }
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(background = Bg, surface = Panel, primary = Color(0xFF4C8DF6), onSurface = Text1)) {
@@ -374,6 +375,13 @@ private fun SettingsSheet(model: AppModel, close: () -> Unit) {
                             Text(t, fontSize = 14.sp)
                         }
                     }
+                    Text("Oder nur einzelne Bundesländer, mit allen Straßen und Häusern", fontSize = 14.sp, modifier = Modifier.padding(top = 10.dp))
+                    for ((code, name, size) in STATES) {
+                        Row(Modifier.fillMaxWidth().clickable { model.toggleState(code) }, verticalAlignment = Alignment.CenterVertically) {
+                            androidx.compose.material3.Checkbox(checked = code in model.states, onCheckedChange = { model.toggleState(code) })
+                            Text("$name ($size)", fontSize = 14.sp)
+                        }
+                    }
                     if (model.mapProgress >= 0) {
                         androidx.compose.material3.LinearProgressIndicator(progress = { model.mapProgress }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
                         Text("Lade Karte … ${(model.mapProgress * 100).toInt()} %", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
@@ -429,21 +437,24 @@ private fun layerIds(l: Layer): List<String> = when {
 private fun styleJson(ctx: android.content.Context, model: AppModel): String {
     val asset = org.json.JSONObject(ctx.assets.open("style-basemap.json").bufferedReader().use { it.readText() })
     val hasWorld = model.mapVersion > 0 && model.mapFile.exists()
-    val hasDeu = model.regionLevel > 0 && model.regionFile.exists()
-    if (!hasWorld && !hasDeu) return STYLE
+    val regions = buildList {
+        if (model.regionLevel > 0 && model.regionFile.exists()) add("DEU" to model.regionFile)
+        model.states.forEach { if (model.stateFile(it).exists()) add(it to model.stateFile(it)) }
+    }
+    if (!hasWorld && regions.isEmpty()) return STYLE
     val style = if (hasWorld) asset else org.json.JSONObject(STYLE).put("glyphs", asset.getString("glyphs")).put("sprite", asset.getString("sprite"))
     if (hasWorld) style.getJSONObject("sources").getJSONObject("basemap").put("url", "pmtiles://file://" + model.mapFile.absolutePath)
-    if (hasDeu) {
-        // Land in hoher Detailstufe: erst oberhalb der Weltkarte einblenden, Ebenen der Grundkarte kopieren
-        val src = org.json.JSONObject().put("type", "vector").put("url", "pmtiles://file://" + model.regionFile.absolutePath)
+    val base = org.json.JSONObject(ctx.assets.open("style-basemap.json").bufferedReader().use { it.readText() }).getJSONArray("layers")
+    for ((key, file) in regions) {
+        // Gebiet in hoher Detailstufe: erst oberhalb der Weltkarte einblenden, Ebenen der Grundkarte kopieren
+        val src = org.json.JSONObject().put("type", "vector").put("url", "pmtiles://file://" + file.absolutePath)
             .put("minzoom", if (hasWorld) model.mapLevel + 1 else 0).put("attribution", "© OpenStreetMap · Protomaps")
-        style.getJSONObject("sources").put("region-DEU", src)
+        style.getJSONObject("sources").put("region-$key", src)
         val layers = style.getJSONArray("layers")
-        val base = asset.getJSONArray("layers")
         for (i in 0 until base.length()) {
             val l = org.json.JSONObject(base.getJSONObject(i).toString())
             if (l.getString("type") == "background") continue
-            l.put("id", "DEU-" + l.getString("id")).put("source", "region-DEU")
+            l.put("id", "$key-" + l.getString("id")).put("source", "region-$key")
             layers.put(l)
         }
     }

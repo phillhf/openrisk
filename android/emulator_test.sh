@@ -8,7 +8,7 @@ adb logcat -c
 adb shell am start -n io.github.phillhf.openrisk/.MainActivity --ei map 6
 sleep 60
 adb shell am force-stop io.github.phillhf.openrisk
-adb shell am start -n io.github.phillhf.openrisk/.MainActivity --ez deu true --ef zoom 14 --ef lat 52.17 --ef lon 8.62
+adb shell am start -n io.github.phillhf.openrisk/.MainActivity --es land DE-NW --ef zoom 14 --ef lat 52.17 --ef lon 8.62
 sleep 240
 adb exec-out screencap -p > ergebnisse/bildschirm.png
 adb logcat -d > ergebnisse/logcat.txt
