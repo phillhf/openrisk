@@ -466,7 +466,7 @@ object Sources {
         val iLat = head.indexOf("latitude"); val iLon = head.indexOf("longitude"); val iConf = head.indexOf("confidence"); val iFrp = head.indexOf("frp")
         while (it.hasNext()) {
             val c = it.next().split(",")
-            if (c.size <= maxOf(iLat, iLon, iConf, iFrp) || !c[iConf].startsWith("h")) continue
+            if (c.size <= maxOf(iLat, iLon, iConf, iFrp) || c[iConf].startsWith("l")) continue
             val frp = c[iFrp].toDoubleOrNull() ?: 0.0
             out += Ev("fire:${out.size}", "fires", "Brandherd", "%.0f MW".format(frp), c[iLat].toDouble(), c[iLon].toDouble(), if (frp >= 100) 3 else if (frp >= 30) 2 else 1, 0, "NASA FIRMS", "https://firms.modaps.eosdis.nasa.gov/map/")
         }
