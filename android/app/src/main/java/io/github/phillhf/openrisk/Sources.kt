@@ -34,7 +34,11 @@ class Layer(
     val fetch: (() -> Out)? = null,
 )
 
-object App { lateinit var dir: File }
+object App {
+    lateinit var dir: File
+    lateinit var ctx: android.content.Context
+    lateinit var prefs: android.content.SharedPreferences
+}
 
 /** Namensauflösung mit Ausweg: schlägt die des Handys fehl, fragt die App per HTTPS direkt bei Cloudflare/Google nach. */
 object Resolver : okhttp3.Dns {
@@ -231,13 +235,13 @@ object Static {
     const val BASE = "https://github.com/phillhf/openrisk/releases/download/daten/"
 
     /** Fertig gebaute Datei aus dem Release "daten" (im Zwischenspeicher; wird erst nach Tagen erneut geholt). */
-    fun file(name: String, maxAgeDays: Int = 30, maxAgeMin: Long = -1): File {
+    fun file(name: String, maxAgeDays: Int = 30, maxAgeMin: Long = -1, remote: String = name): File {
         val dir = File(App.dir, "cache").apply { mkdirs() }
         val f = File(dir, "$name.json")
         val maxMs = if (maxAgeMin >= 0) maxAgeMin * 60_000L else maxAgeDays * 86_400_000L
         if (!f.exists() || System.currentTimeMillis() - f.lastModified() > maxMs) {
             try {
-                Http.download("$BASE$name.geojson.gz", f, unzip = true)
+                Http.download("$BASE$remote.geojson.gz", f, unzip = true)
             } catch (e: Exception) {
                 if (!f.exists()) throw e
             }
@@ -473,6 +477,175 @@ object Sources {
         return ofEvents(out)
     }
 
+    /** Militärbasen und Kasernen teilen sich eine Datei; jede Ebene bekommt ihre eigene (sonst bündelt die Karte beides zusammen). */
+    @Synchronized
+    fun bases(barracks: Boolean): Out {
+        val raw = Static.file("bases-all", remote = "bases")
+        val dir = File(App.dir, "cache")
+        val a = File(dir, "bases.json"); val b = File(dir, "barracks.json")
+        if (!a.exists() || !b.exists() || a.lastModified() < raw.lastModified() - 1000 || b.lastModified() < raw.lastModified() - 1000) {
+            val feats = JSONObject(raw.readText()).getJSONArray("features")
+            val sa = StringBuilder(); val sb = StringBuilder(); var na = 0; var nb = 0
+            for (i in 0 until feats.length()) {
+                val f = feats.getJSONObject(i)
+                if (f.optJSONObject("properties")?.optString("type") == "barracks") { if (nb++ > 0) sb.append(','); sb.append(f.toString()) }
+                else { if (na++ > 0) sa.append(','); sa.append(f.toString()) }
+            }
+            a.writeText("{\"type\":\"FeatureCollection\",\"features\":[$sa]}"); b.writeText("{\"type\":\"FeatureCollection\",\"features\":[$sb]}")
+            a.setLastModified(System.currentTimeMillis()); b.setLastModified(System.currentTimeMillis())
+        }
+        return Out(null, if (barracks) b.readText().split("\"Feature\"").size - 1 else a.readText().split("\"Feature\"").size - 1)
+    }
+
+    /** Messwerte der DWD-Wetterstationen (SYNOP-Meldungen der letzten Stunden, Open Data). */
+    fun stations(): Out {
+        val base = "https://opendata.dwd.de/weather/weather_reports/synoptic/germany/geojson/"
+        val names = Regex("href=\"(Z__C_EDZW_\\d{14}_[^\"]+\\.geojson\\.gz)\"").findAll(Http.get(base, 60_000)).map { it.groupValues[1] }.toSet()
+            .sortedBy { java.net.URLDecoder.decode(it, "UTF-8") }.takeLast(16)
+        if (names.isEmpty()) throw IllegalStateException("DWD-Verzeichnis leer")
+        val best = HashMap<String, DoubleArray>(); val label = HashMap<String, String>()
+        for (n in names) {
+            try {
+                Http.client.newCall(okhttp3.Request.Builder().url(base + n).build()).execute().use { r ->
+                    if (r.code != 200) return@use
+                    android.util.JsonReader(java.io.InputStreamReader(java.util.zip.GZIPInputStream(r.body!!.byteStream().buffered()), Charsets.UTF_8)).use { rd -> readStations(rd, best, label) }
+                }
+            } catch (e: Exception) { if (best.isEmpty() && n == names.last()) throw e }
+        }
+        val now = System.currentTimeMillis() / 1000
+        val out = mutableListOf<Ev>()
+        for ((id, v) in best) {
+            // v: ts, lat, lon, temp, wind, gust, precip, humidity, pressure
+            if (now - v[0] > 6 * 3600) continue
+            val parts = mutableListOf<String>()
+            if (!v[3].isNaN()) parts += "%.1f °C".format(v[3])
+            if (!v[4].isNaN()) parts += "Wind %.0f km/h".format(v[4]) + if (!v[5].isNaN()) " (Böen %.0f)".format(v[5]) else ""
+            if (!v[6].isNaN() && v[6] > 0) parts += "%.1f mm".format(v[6])
+            if (!v[7].isNaN()) parts += "%.0f %% Feuchte".format(v[7])
+            if (!v[8].isNaN()) parts += "%.0f hPa".format(v[8])
+            val gust = if (v[5].isNaN()) 0.0 else v[5]
+            out += Ev("st:$id", "stations", label[id] ?: id, parts.joinToString(" · "), v[1], v[2], if (gust >= 120) 4 else if (gust >= 100) 3 else if (gust >= 75) 2 else 1, v[0].toLong(), "DWD")
+        }
+        if (out.isEmpty()) throw IllegalStateException("keine aktuellen Stationsmeldungen")
+        return ofEvents(out)
+    }
+
+    private fun readStations(rd: android.util.JsonReader, best: HashMap<String, DoubleArray>, label: HashMap<String, String>) {
+        val wanted = setOf("wigosLocalIdentifierCharacter", "stationOrSiteName", "year", "month", "day", "hour", "minute", "airTemperature", "relativeHumidity",
+            "windSpeed", "maximumWindGustSpeed", "totalPrecipitationOrTotalWaterEquivalent", "pressureReducedToMeanSeaLevel", "blockNumber", "stationNumber")
+        rd.beginObject()
+        while (rd.hasNext()) {
+            if (rd.nextName() != "features") { rd.skipValue(); continue }
+            rd.beginArray()
+            while (rd.hasNext()) {
+                val v = HashMap<String, Any>(); var lat = Double.NaN; var lon = Double.NaN
+                rd.beginObject()
+                while (rd.hasNext()) when (rd.nextName()) {
+                    "geometry" -> { rd.beginObject(); while (rd.hasNext()) if (rd.nextName() == "coordinates") { rd.beginArray(); lon = rd.nextDouble(); lat = rd.nextDouble(); while (rd.hasNext()) rd.skipValue(); rd.endArray() } else rd.skipValue(); rd.endObject() }
+                    "properties" -> {
+                        rd.beginObject()
+                        while (rd.hasNext()) {
+                            if (!rd.nextName().startsWith("data_")) { rd.skipValue(); continue }
+                            var short = ""; var value: Any? = null
+                            rd.beginObject()
+                            while (rd.hasNext()) when (rd.nextName()) {
+                                "shortname" -> short = rd.nextString()
+                                "value" -> value = when (rd.peek()) { android.util.JsonToken.NULL -> { rd.nextNull(); null }; android.util.JsonToken.STRING -> rd.nextString(); else -> rd.nextDouble() }
+                                else -> rd.skipValue()
+                            }
+                            rd.endObject()
+                            if (short in wanted && value != null && short !in v) v[short] = value!!
+                        }
+                        rd.endObject()
+                    }
+                    else -> rd.skipValue()
+                }
+                rd.endObject()
+                if (lat.isNaN() || lon.isNaN() || "year" !in v) continue
+                val id = (v["wigosLocalIdentifierCharacter"] as? String)?.trim().orEmpty().ifBlank { "${(v["blockNumber"] as? Double)?.toInt()}${(v["stationNumber"] as? Double)?.toInt()}" }
+                if (id.isBlank()) continue
+                fun d(k: String) = (v[k] as? Double)
+                val ts = try { java.time.LocalDateTime.of(d("year")!!.toInt(), d("month")!!.toInt(), d("day")!!.toInt(), (d("hour") ?: 0.0).toInt(), (d("minute") ?: 0.0).toInt()).toEpochSecond(ZoneOffset.UTC).toDouble() } catch (e: Exception) { continue }
+                val old = best[id]
+                if (old != null && old[0] > ts) continue
+                val n = Double.NaN
+                best[id] = doubleArrayOf(ts, lat, lon, d("airTemperature")?.let { it - 273.15 } ?: old?.get(3) ?: n, d("windSpeed")?.let { it * 3.6 } ?: old?.get(4) ?: n,
+                    d("maximumWindGustSpeed")?.let { it * 3.6 } ?: old?.get(5) ?: n, d("totalPrecipitationOrTotalWaterEquivalent") ?: old?.get(6) ?: n,
+                    d("relativeHumidity") ?: old?.get(7) ?: n, d("pressureReducedToMeanSeaLevel")?.let { it / 100 } ?: old?.get(8) ?: n)
+                (v["stationOrSiteName"] as? String)?.trim()?.let { label[id] = it }
+            }
+            rd.endArray()
+        }
+        rd.endObject()
+    }
+
+    private val flags = mapOf("201" to "Albanien", "205" to "Belgien", "207" to "Bulgarien", "209" to "Zypern", "210" to "Zypern", "211" to "Deutschland", "218" to "Deutschland",
+        "219" to "Dänemark", "220" to "Dänemark", "224" to "Spanien", "225" to "Spanien", "226" to "Frankreich", "227" to "Frankreich", "228" to "Frankreich", "230" to "Finnland",
+        "232" to "Großbritannien", "233" to "Großbritannien", "234" to "Großbritannien", "235" to "Großbritannien", "237" to "Griechenland", "239" to "Griechenland",
+        "240" to "Griechenland", "241" to "Griechenland", "244" to "Niederlande", "245" to "Niederlande", "246" to "Niederlande", "247" to "Italien", "250" to "Irland",
+        "257" to "Norwegen", "258" to "Norwegen", "259" to "Norwegen", "261" to "Polen", "263" to "Portugal", "264" to "Rumänien", "265" to "Schweden", "266" to "Schweden",
+        "271" to "Türkei", "272" to "Ukraine", "273" to "Russland", "275" to "Lettland", "276" to "Estland", "277" to "Litauen", "316" to "Kanada", "338" to "USA", "366" to "USA",
+        "367" to "USA", "368" to "USA", "369" to "USA", "403" to "Saudi-Arabien", "412" to "China", "413" to "China", "414" to "China", "416" to "Taiwan", "419" to "Indien",
+        "422" to "Iran", "428" to "Israel", "431" to "Japan", "432" to "Japan", "440" to "Südkorea", "441" to "Südkorea", "463" to "Pakistan", "470" to "VAE", "503" to "Australien",
+        "512" to "Neuseeland", "525" to "Indonesien", "533" to "Malaysia", "548" to "Philippinen", "563" to "Singapur", "564" to "Singapur", "565" to "Singapur", "566" to "Singapur",
+        "567" to "Thailand", "574" to "Vietnam", "601" to "Südafrika", "622" to "Ägypten", "701" to "Argentinien", "710" to "Brasilien", "725" to "Chile")
+
+    /**
+     * Militärschiffe über AIS (aisstream.io, eigener kostenloser Schlüssel). Die App hört bei jedem Abruf rund 45 Sekunden zu; Schiffe senden ihre
+     * Stammdaten nur alle paar Minuten, deshalb merkt sie sich erkannte Militärschiffe (AIS-Typ 35) und führt sie über spätere Positionsmeldungen nach.
+     */
+    fun ships(): Out {
+        val key = (App.prefs.getString("ais_key", "") ?: "").trim()
+        if (key.isEmpty()) throw IllegalStateException("kein AIS-Schlüssel – unter Einstellungen eintragen")
+        val file = File(App.dir, "cache/ships-known.json")
+        val known = LinkedHashMap<String, JSONObject>()
+        if (file.exists()) try { val o = JSONObject(file.readText()); for (k in o.keys()) known[k] = o.getJSONObject(k) } catch (e: Exception) { }
+        val now = System.currentTimeMillis() / 1000
+        known.values.removeAll { now - it.optLong("seen") > 86400 }
+        val sub = JSONObject().put("APIKey", key).put("BoundingBoxes", JSONArray().put(JSONArray().put(JSONArray().put(-90).put(-180)).put(JSONArray().put(90).put(180))))
+            .put("FilterMessageTypes", JSONArray().put("ShipStaticData").put("PositionReport"))
+        val done = java.util.concurrent.CountDownLatch(1)
+        var failure: String? = null
+        var received = 0
+        val ws = Http.client.newWebSocket(okhttp3.Request.Builder().url("wss://stream.aisstream.io/v0/stream").build(), object : okhttp3.WebSocketListener() {
+            override fun onOpen(webSocket: okhttp3.WebSocket, response: okhttp3.Response) { webSocket.send(sub.toString()) }
+            override fun onMessage(webSocket: okhttp3.WebSocket, text: String) {
+                try {
+                    val m = JSONObject(text)
+                    if (m.has("error")) { failure = m.optString("error"); done.countDown(); return }
+                    val meta = m.optJSONObject("MetaData") ?: return
+                    val lat = meta.optDouble("latitude"); val lon = meta.optDouble("longitude")
+                    val mmsi = meta.optLong("MMSI").toString()
+                    synchronized(known) {
+                        received++
+                        if (lat.isNaN() || lon.isNaN() || (lat == 0.0 && lon == 0.0) || Math.abs(lat) > 90 || Math.abs(lon) > 180) return
+                        if (m.optString("MessageType") == "ShipStaticData") {
+                            val st = m.getJSONObject("Message").getJSONObject("ShipStaticData")
+                            if (st.optInt("Type") != 35) return
+                            val dim = st.optJSONObject("Dimension")
+                            val length = (dim?.optInt("A") ?: 0) + (dim?.optInt("B") ?: 0)
+                            val dest = st.optString("Destination").trim(' ', '@')
+                            val info = listOf(flags[mmsi.take(3)] ?: "", if (length > 0) "$length m" else "", if (dest.isNotEmpty()) "Ziel: $dest" else "").filter { it.isNotBlank() }.joinToString(" · ")
+                            known[mmsi] = JSONObject().put("name", meta.optString("ShipName").trim().ifBlank { st.optString("Name").trim() }).put("info", info)
+                                .put("lat", lat).put("lon", lon).put("seen", System.currentTimeMillis() / 1000)
+                        } else known[mmsi]?.put("lat", lat)?.put("lon", lon)?.put("seen", System.currentTimeMillis() / 1000)
+                    }
+                } catch (e: Exception) { }
+            }
+            override fun onFailure(webSocket: okhttp3.WebSocket, t: Throwable, response: okhttp3.Response?) { failure = t.message ?: t.javaClass.simpleName; done.countDown() }
+            override fun onClosed(webSocket: okhttp3.WebSocket, code: Int, reason: String) { done.countDown() }
+        })
+        done.await(45, java.util.concurrent.TimeUnit.SECONDS)
+        ws.close(1000, null)
+        val list = synchronized(known) {
+            if (received == 0 && failure != null) throw IllegalStateException(if (failure!!.contains("key", true) || failure!!.contains("API", true)) "Schlüssel abgelehnt – ist der AIS-Schlüssel gültig?" else failure!!.take(120))
+            val o = JSONObject(); for ((k, v) in known) o.put(k, v)
+            file.writeText(o.toString())
+            known.map { (k, v) -> Ev("ship:$k", "ships", v.optString("name").ifBlank { "MMSI $k" }, v.optString("info"), v.getDouble("lat"), v.getDouble("lon"), 1, v.optLong("seen"), "aisstream.io (AIS)") }
+        }
+        return ofEvents(list)
+    }
+
     fun aircraft(): Out {
         var data: JSONObject? = null
         for (url in listOf("https://api.adsb.lol/v2/mil", "https://opendata.adsb.fi/api/v2/mil")) {
@@ -551,10 +724,12 @@ object Catalog {
         Layer("eonet", "Naturereignisse (NASA)", c(0xFF22C55E), RISK_GROUP, Render.CIRCLE, onList = true, ttlMin = 60, fetch = Sources::eonet),
         Layer("nina", "Warnungen Deutschland (NINA)", c(0xFFF97316), RISK_GROUP, Render.CIRCLE, onList = true, ttlMin = 10, fetch = Sources::nina),
         Layer("dwd", "Wetterwarnungen (DWD)", c(0xFFFDE047), RISK_GROUP, Render.FILL, onList = true, ttlMin = 10, colorProp = "c", fetch = Sources::dwdWarnings),
+        Layer("risk", "Länder-Risiko", c(0xFFEF4444), RISK_GROUP, Render.FILL, defaultOn = false),
         Layer("fires", "Brände (NASA)", c(0xFFFB7185), RISK_GROUP, Render.CIRCLE, defaultOn = false, small = true, cluster = true, ttlMin = 180, fetch = Sources::fires),
         // ---- Wetter
         Layer("radar", "Regenradar (DWD)", c(0xFF38BDF8), "Wetter", Render.RASTER, defaultOn = false,
             rasterUrl = "https://maps.dwd.de/geoserver/dwd/wms?service=WMS&version=1.1.1&request=GetMap&layers=dwd:Niederschlagsradar&styles=&format=image/png&transparent=true&srs=EPSG:3857&width=256&height=256&bbox={bbox-epsg-3857}"),
+        Layer("stations", "Wetterstationen (DWD)", c(0xFF2DD4BF), "Wetter", Render.CIRCLE, defaultOn = false, small = true, ttlMin = 30, fetch = Sources::stations),
         Layer("clouds", "Wolken (Satellit)", c(0xFFE2E8F0), "Wetter", Render.RASTER, defaultOn = false,
             rasterUrl = "https://view.eumetsat.int/geoserver/ows?service=WMS&version=1.3.0&request=GetMap&layers=mtg_fd:ir105_hrfi&styles=&crs=EPSG:3857&width=256&height=256&bbox={bbox-epsg-3857}&format=image/png&transparent=true"),
         Layer("wind", "Wind (Europa)", c(0xFFA7F3D0), "Wetter", Render.ARROW, defaultOn = false, ttlMin = 90, fetch = Sources::wind),
@@ -569,8 +744,11 @@ object Catalog {
         Layer("outages", "Internet-Ausfälle (IODA)", c(0xFF94A3B8), "Strahlung & Lage", Render.CIRCLE, onList = true, defaultOn = false, ttlMin = 15, fetch = { Sources.live("outages") }),
         // ---- Militär
         Layer("aircraft", "Militärflugzeuge", c(0xFFFFE066), "Militär", Render.CIRCLE, defaultOn = false, ttlMin = 2, fetch = Sources::aircraft),
+        Layer("ships", "Militärschiffe (AIS, füllt sich nach und nach)", c(0xFF38BDF8), "Militär", Render.CIRCLE, defaultOn = false, ttlMin = 5, fetch = Sources::ships),
         Layer("bases", "Militärbasen", c(0xFFA3E635), "Militär", Render.CIRCLE, defaultOn = false, small = true, cluster = true, ttlMin = 60 * 24 * 30,
-            describe = { Triple(it.optString("name").ifBlank { "Militäranlage" }, nameType(it, "type"), 1) }, fetch = { Static.geo("bases") }),
+            describe = { Triple(it.optString("name").ifBlank { "Militäranlage" }, nameType(it, "type"), 1) }, fetch = { Sources.bases(false) }),
+        Layer("barracks", "Kasernen", c(0xFFA8A29E), "Militär", Render.CIRCLE, defaultOn = false, small = true, cluster = true, ttlMin = 60 * 24 * 30,
+            describe = { Triple(it.optString("name").ifBlank { "Kaserne" }, nameType(it, "operator"), 1) }, fetch = { Sources.bases(true) }),
         // ---- Infrastruktur
         Layer("nuclear", "Kernkraftwerke", c(0xFFFACC15), "Infrastruktur", Render.CIRCLE, defaultOn = false, ttlMin = 60 * 24 * 30,
             describe = { Triple(it.optString("name"), listOf(it.optString("country"), "${it.optInt("reactors")} Reaktoren", "${it.optInt("active")} aktiv", if (it.optInt("mw") > 0) "${it.optInt("mw")} MW" else "").filter { s -> s.isNotBlank() }.joinToString(" · "), if (it.optInt("active") > 0) 2 else 1) },

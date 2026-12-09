@@ -172,10 +172,11 @@ private fun Screen(model: AppModel) {
     var settings by remember { mutableStateOf(false) }
     var layersOpen by remember { mutableStateOf(false) }
     var searchOpen by remember { mutableStateOf(false) }
+    var filterOpen by remember { mutableStateOf(false) }
     val locate = rememberLocate(model)
     val sheet = rememberBottomSheetScaffoldState()
     val list = Catalog.layers.filter { it.onList && model.visible[it.id] == true }
-        .flatMap { model.events[it.id].orEmpty() }.sortedWith(compareByDescending<Ev> { it.sev }.thenByDescending { it.time })
+        .flatMap { model.events[it.id].orEmpty() }.filter { model.passes(it) }.sortedWith(compareByDescending<Ev> { it.sev }.thenByDescending { it.time })
     val total = model.events.values.sumOf { it.size }
     val newest = model.status.values.maxOfOrNull { it.time } ?: 0L
     val done = model.status.values.count { it.state == "ok" || it.state == "error" }
@@ -236,6 +237,8 @@ private fun Screen(model: AppModel) {
                             Text("  Ebenen ${Catalog.layers.count { model.visible[it.id] == true }}", fontSize = 13.sp)
                         }
                     }
+                    ActionChip(if (model.hours > 0 || model.minSev > 1) "Filter: ${hoursLabel(model.hours)}${if (model.minSev > 1) " · ab ${SevName[model.minSev]}" else ""}" else "Zeitraum", model.hours > 0 || model.minSev > 1) { filterOpen = true }
+                    ActionChip("Lagebericht", false) { model.briefOpen = true }
                     for (l in Catalog.layers.filter { it.group == Catalog.RISK_GROUP || it.id == "radiation" }) LayerChip(l, model.events[l.id]?.size ?: model.status[l.id]?.count ?: 0, model.visible[l.id] == true, model.status[l.id]?.state == "error") {
                         model.setVisible(l.id, model.visible[l.id] != true)
                     }
@@ -264,6 +267,133 @@ private fun Screen(model: AppModel) {
     if (settings) SettingsSheet(model) { settings = false }
     if (layersOpen) LayersSheet(model) { layersOpen = false }
     if (searchOpen) SearchSheet(model) { searchOpen = false }
+    if (filterOpen) FilterSheet(model) { filterOpen = false }
+    if (model.briefOpen) BriefSheet(model) { model.briefOpen = false }
+    model.countryIso?.let { CountrySheet(model, it) { model.countryIso = null } }
+    model.weatherAt?.let { WeatherSheet(it) { model.weatherAt = null } }
+}
+
+private fun hoursLabel(h: Int) = when (h) { 0 -> "alle"; 1 -> "1 Std"; 6 -> "6 Std"; 24 -> "24 Std"; 48 -> "48 Std"; 168 -> "7 Tage"; else -> "$h Std" }
+
+@Composable
+private fun ActionChip(label: String, on: Boolean, onClick: () -> Unit) {
+    Surface(Modifier.clip(RoundedCornerShape(18.dp)).clickable(onClick = onClick), shape = RoundedCornerShape(18.dp),
+        color = if (on) Color(0xFF1E3A5F) else Panel.copy(alpha = .94f), border = BorderStroke(1.dp, if (on) Color(0xFF4C8DF6) else Line), shadowElevation = 3.dp) {
+        Text(label, fontSize = 13.sp, color = if (on) Text1 else Muted, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun FilterSheet(model: AppModel, close: () -> Unit) {
+    ModalBottomSheet(onDismissRequest = close, containerColor = Panel, contentColor = Text1) {
+        Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 20.dp).padding(bottom = 24.dp)) {
+            Text("Zeitraum & Stufe", fontWeight = FontWeight.Bold, fontSize = 20.sp)
+            Text("Gilt für Liste und Karte. Meldungen ohne Zeitangabe bleiben immer sichtbar.", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
+            Text("Nicht älter als", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 16.dp, bottom = 6.dp))
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                for (h in listOf(1, 6, 24, 48, 168, 0)) FilterChip(selected = model.hours == h, onClick = { model.setFilter(h, model.minSev) }, label = { Text(hoursLabel(h).replaceFirstChar { it.uppercase() }) })
+            }
+            Text("Mindeststufe", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 16.dp, bottom = 6.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                for ((v, t) in listOf(1 to "Alle", 2 to "Mittel", 3 to "Hoch", 4 to "Extrem")) FilterChip(selected = model.minSev == v, onClick = { model.setFilter(model.hours, v) }, label = { Text(t) })
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun BriefSheet(model: AppModel, close: () -> Unit) {
+    val ready = Brief.configured(model.prefs)
+    ModalBottomSheet(onDismissRequest = close, containerColor = Panel, contentColor = Text1) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).navigationBarsPadding().padding(horizontal = 20.dp).padding(bottom = 24.dp)) {
+            Text("Lagebericht", fontWeight = FontWeight.Bold, fontSize = 20.sp)
+            Text("Ein KI-Dienst deiner Wahl fasst die aktuellen Meldungen zusammen. Es gehen nur Titel, Orte und Stufen der Meldungen hinaus – nichts von deinem Gerät.", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
+            if (!ready) Text("Noch kein KI-Dienst eingerichtet: Einstellungen → KI-Lagebericht.", color = Color(0xFFFBBF24), fontSize = 13.sp, modifier = Modifier.padding(top = 14.dp))
+            else Button(onClick = { model.makeBrief() }, enabled = !model.briefBusy, modifier = Modifier.padding(top = 14.dp)) { Text(if (model.briefBusy) "Wird erstellt …" else if (model.briefText.isBlank()) "Lagebericht erstellen" else "Neu erstellen") }
+            if (model.briefError.isNotBlank()) Text("Fehler: ${model.briefError}", color = Color(0xFFFBBF24), fontSize = 13.sp, modifier = Modifier.padding(top = 10.dp))
+            if (model.briefText.isNotBlank()) {
+                Text("Stand ${ago(model.briefTime)}", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 14.dp))
+                Text(model.briefText, fontSize = 14.sp, lineHeight = 21.sp, modifier = Modifier.padding(top = 6.dp))
+                Text("KI-Text aus den Meldungen – kann Fehler enthalten, bitte gegen die Quellen prüfen.", color = Muted, fontSize = 11.sp, modifier = Modifier.padding(top = 12.dp))
+            }
+        }
+    }
+}
+
+private fun fmtNum(v: Double?, unit: String = ""): String = if (v == null) "–" else when {
+    v >= 1e12 -> "%.2f Bio.".format(v / 1e12); v >= 1e9 -> "%.1f Mrd.".format(v / 1e9); v >= 1e6 -> "%.1f Mio.".format(v / 1e6)
+    v >= 1000 -> "%,.0f".format(v); else -> "%.1f".format(v)
+} + unit
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun CountrySheet(model: AppModel, iso: String, close: () -> Unit) {
+    var info by remember(iso) { mutableStateOf<CountryData.Info?>(null) }
+    var failed by remember(iso) { mutableStateOf(false) }
+    LaunchedEffect(iso) {
+        try { info = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { CountryData.load(iso) } } catch (e: Exception) { failed = true }
+    }
+    val rank = model.risk.indexOfFirst { it.iso == iso }
+    val mine = model.events.filterKeys { it in RiskIndex.sources }.flatMap { it.value }.filter { CountryGeo.iso(it.lat, it.lon) == iso && it.sev > 0 }
+        .sortedWith(compareByDescending<Ev> { it.sev }.thenByDescending { it.time }).take(8)
+    ModalBottomSheet(onDismissRequest = close, containerColor = Panel, contentColor = Text1) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).navigationBarsPadding().padding(horizontal = 20.dp).padding(bottom = 24.dp)) {
+            Text(CountryGeo.name(iso), fontWeight = FontWeight.Bold, fontSize = 22.sp)
+            if (rank >= 0) Text("Risiko-Index ${Math.round(model.risk[rank].score)} von 100 · Platz ${rank + 1} · ${model.risk[rank].events} Meldungen in 7 Tagen", color = Color(0xFFFB923C), fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp))
+            else Text(if (model.visible["risk"] == true) "Keine Meldungen in den letzten 7 Tagen." else "Schalte die Ebene „Länder-Risiko“ ein, um den Risiko-Index zu sehen.", color = Muted, fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp))
+            val i = info
+            if (i != null) {
+                for ((k, v) in listOf("Hauptstadt" to i.capital, "Kontinent" to i.continent, "Einwohner" to (fmtNum(i.population) + if (i.populationYear > 0) " (${i.populationYear})" else ""),
+                    "Fläche" to (if (i.area != null) "%,.0f km²".format(i.area) else "–"), "Wirtschaftsleistung" to (if (i.gdp != null) fmtNum(i.gdp) + " US-$" else "–"),
+                    "BIP je Einwohner" to (if (i.gdpCapita != null) "%,.0f US-$".format(i.gdpCapita) else "–"), "Lebenserwartung" to (if (i.life != null) "%.1f Jahre".format(i.life) else "–"),
+                    "Währung" to i.currency, "Sprachen" to i.languages, "Vorwahl" to i.phone, "Nachbarn" to i.neighbours.joinToString(", ")).filter { it.second.isNotBlank() && it.second != "–" }) {
+                    Row(Modifier.padding(top = 8.dp)) {
+                        Text(k, color = Muted, fontSize = 13.sp, modifier = Modifier.width(140.dp))
+                        Text(v, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                    }
+                }
+            } else if (failed) Text("Länderdaten konnten nicht geladen werden (Netz prüfen).", color = Color(0xFFFBBF24), fontSize = 13.sp, modifier = Modifier.padding(top = 12.dp))
+            else Text("Lade Länderdaten …", color = Muted, fontSize = 13.sp, modifier = Modifier.padding(top = 12.dp))
+            if (mine.isNotEmpty()) {
+                Text("MELDUNGEN", color = Muted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 18.dp, bottom = 4.dp))
+                for (e in mine) EventRow(e) { model.selected = e; close() }
+            }
+            Text("Daten: GeoNames, Weltbank (jeweils neuester veröffentlichter Wert)", color = Muted, fontSize = 11.sp, modifier = Modifier.padding(top = 14.dp))
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun WeatherSheet(at: DoubleArray, close: () -> Unit) {
+    var data by remember(at) { mutableStateOf<Pair<PointWeather.Now, List<PointWeather.Day>>?>(null) }
+    var failed by remember(at) { mutableStateOf(false) }
+    LaunchedEffect(at) {
+        try { data = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { PointWeather.load(at[0], at[1]) } } catch (e: Exception) { failed = true }
+    }
+    ModalBottomSheet(onDismissRequest = close, containerColor = Panel, contentColor = Text1) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).navigationBarsPadding().padding(horizontal = 20.dp).padding(bottom = 24.dp)) {
+            Text("Wetter hier", fontWeight = FontWeight.Bold, fontSize = 20.sp)
+            Text("%.3f, %.3f".format(at[0], at[1]) + (CountryGeo.at(at[0], at[1])?.let { " · ${it.name}" } ?: ""), color = Muted, fontSize = 12.sp)
+            val d = data
+            if (d != null) {
+                val (n, days) = d
+                Text("%.1f °C".format(n.temp), fontSize = 36.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 10.dp))
+                Text(PointWeather.codes[n.code] ?: "", fontSize = 15.sp)
+                Text("gefühlt %.1f °C · Wind %.0f km/h (Böen %.0f) · %.0f %% Feuchte · %.0f hPa · %.1f mm/h".format(n.feels, n.wind, n.gust, n.humidity, n.pressure, n.rain), color = Muted, fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp))
+                Text("VORHERSAGE", color = Muted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 18.dp, bottom = 2.dp))
+                for (day in days) Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(day.date.takeLast(5).split("-").reversed().joinToString("."), color = Muted, fontSize = 13.sp, modifier = Modifier.width(60.dp))
+                    Text(PointWeather.codes[day.code] ?: "", fontSize = 14.sp, modifier = Modifier.weight(1f))
+                    Text("%.0f / %.0f °C · %.1f mm · Böen %.0f".format(day.max, day.min, day.rain, day.gust), fontSize = 12.sp, color = Muted)
+                }
+                Text("Daten: Open-Meteo", color = Muted, fontSize = 11.sp, modifier = Modifier.padding(top = 14.dp))
+            } else if (failed) Text("Wetter konnte nicht geladen werden (Netz prüfen).", color = Color(0xFFFBBF24), fontSize = 13.sp, modifier = Modifier.padding(top = 12.dp))
+            else Text("Lade …", color = Muted, fontSize = 13.sp, modifier = Modifier.padding(top = 12.dp))
+        }
+    }
 }
 
 @Composable
@@ -354,6 +484,36 @@ private fun SettingsSheet(model: AppModel, close: () -> Unit) {
                             }
                         }
                     }
+                }
+            }
+            Spacer(Modifier.height(14.dp))
+            Surface(shape = RoundedCornerShape(16.dp), color = PanelHi, border = BorderStroke(1.dp, Line)) {
+                Column(Modifier.fillMaxWidth().padding(16.dp)) {
+                    var provider by remember { mutableStateOf(model.prefs.getString("ai_provider", "") ?: "") }
+                    var url by remember { mutableStateOf(model.prefs.getString("ai_url", "") ?: "") }
+                    var model2 by remember { mutableStateOf(model.prefs.getString("ai_model", "") ?: "") }
+                    var key by remember { mutableStateOf(model.prefs.getString("ai_key", "") ?: "") }
+                    var ais by remember { mutableStateOf(model.prefs.getString("ais_key", "") ?: "") }
+                    Text("KI-Lagebericht", fontWeight = FontWeight.SemiBold)
+                    Text("Optional. Wähle einen Dienst und trage Adresse, Modell und (falls nötig) deinen Schlüssel ein. Der Schlüssel bleibt auf diesem Gerät.", color = Muted, fontSize = 12.sp)
+                    Row(Modifier.horizontalScroll(rememberScrollState()).padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        for (p in Brief.providers) FilterChip(selected = provider == p[0], onClick = {
+                            provider = p[0]; url = p[2]; model2 = p[3]
+                            model.prefs.edit().putString("ai_provider", p[0]).putString("ai_url", p[2]).putString("ai_model", p[3]).apply()
+                        }, label = { Text(p[1]) })
+                    }
+                    if (provider.isNotBlank()) {
+                        androidx.compose.material3.OutlinedTextField(value = url, onValueChange = { url = it; model.prefs.edit().putString("ai_url", it).apply() }, label = { Text("Adresse") }, singleLine = true, modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
+                        androidx.compose.material3.OutlinedTextField(value = model2, onValueChange = { model2 = it; model.prefs.edit().putString("ai_model", it).apply() }, label = { Text("Modell") }, singleLine = true, modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
+                        if (provider != "ollama") androidx.compose.material3.OutlinedTextField(value = key, onValueChange = { key = it; model.prefs.edit().putString("ai_key", it).apply() }, label = { Text("API-Schlüssel") }, singleLine = true,
+                            visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
+                        TextButton(onClick = { provider = ""; url = ""; model2 = ""; key = ""; model.prefs.edit().remove("ai_provider").remove("ai_url").remove("ai_model").remove("ai_key").apply() }) { Text("Dienst entfernen") }
+                    }
+                    HorizontalDivider(color = Line, modifier = Modifier.padding(vertical = 12.dp))
+                    Text("Militärschiffe (AIS)", fontWeight = FontWeight.SemiBold)
+                    Text("Kostenloser Schlüssel von aisstream.io. Die App hört bei jedem Abruf kurz zu und merkt sich erkannte Militärschiffe – die Ebene füllt sich also nach und nach. Kriegsschiffe schalten AIS im Einsatz oft ab.", color = Muted, fontSize = 12.sp)
+                    androidx.compose.material3.OutlinedTextField(value = ais, onValueChange = { ais = it; model.prefs.edit().putString("ais_key", it.trim()).apply() }, label = { Text("AIS-Schlüssel") }, singleLine = true,
+                        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
                 }
             }
             Spacer(Modifier.height(14.dp))
@@ -483,6 +643,12 @@ private fun styleJson(ctx: android.content.Context, model: AppModel): String {
     return style.toString()
 }
 
+private fun riskFill(list: List<Risk>): Expression {
+    val clear = Expression.color(android.graphics.Color.TRANSPARENT)
+    val stops = list.filter { it.score >= 3 }.map { Expression.stop(it.iso, Expression.color(RiskIndex.color(it.score))) }
+    return if (stops.isEmpty()) clear else Expression.match(Expression.get("iso"), clear, *stops.toTypedArray())
+}
+
 private fun arrowBitmap(): android.graphics.Bitmap {
     val b = android.graphics.Bitmap.createBitmap(48, 48, android.graphics.Bitmap.Config.ARGB_8888)
     val c = android.graphics.Canvas(b)
@@ -504,14 +670,15 @@ private fun addOverlays(style: Style) {
                 style.addLayer(RasterLayer("lyr-${l.id}", "src-${l.id}").withProperties(PropertyFactory.rasterOpacity(0.55f)))
             }
             Render.FILL -> {
-                style.addSource(GeoJsonSource("src-${l.id}", EMPTY))
+                style.addSource(if (l.id == "risk") GeoJsonSource("src-risk", java.net.URI("asset://countries.geojson")) else GeoJsonSource("src-${l.id}", EMPTY))
                 val fill = when {
                     l.id == "radon" -> Expression.step(Expression.toNumber(Expression.get("bq")), Expression.color(android.graphics.Color.parseColor("#4ade80")),
                         Expression.stop(100, Expression.color(android.graphics.Color.parseColor("#fde047"))), Expression.stop(300, Expression.color(android.graphics.Color.parseColor("#ef4444"))))
                     l.colorProp != null -> Expression.toColor(Expression.get(l.colorProp!!))
+                    l.id == "risk" -> riskFill(emptyList())
                     else -> Expression.color(l.color)
                 }
-                style.addLayer(FillLayer("lyr-${l.id}", "src-${l.id}").withProperties(PropertyFactory.fillColor(fill), PropertyFactory.fillOpacity(0.38f)))
+                style.addLayer(FillLayer("lyr-${l.id}", "src-${l.id}").withProperties(PropertyFactory.fillColor(fill), PropertyFactory.fillOpacity(if (l.id == "risk") 0.5f else 0.38f)))
                 style.addLayer(LineLayer("lyr-${l.id}-o", "src-${l.id}").withProperties(PropertyFactory.lineColor(if (l.colorProp != null) Expression.toColor(Expression.get(l.colorProp!!)) else Expression.color(l.color)),
                     PropertyFactory.lineWidth(if (l.id == "radon") 0.2f else 1f), PropertyFactory.lineOpacity(0.8f)))
             }
@@ -600,9 +767,12 @@ private fun MapPane(model: AppModel, onMap: (MapLibreMap) -> Unit) {
                         model.selected = Ev("sel", l.id, title.ifBlank { l.label }, text, lat, lon, sev, props.optLong("tm"), props.optString("s").ifBlank { l.label }, props.optString("u"))
                         return@addOnMapClickListener true
                     }
-                    model.selected = null
+                    if (model.selected != null) { model.selected = null; return@addOnMapClickListener true }
+                    val c = CountryGeo.at(ll.latitude, ll.longitude)
+                    if (c != null) { model.countryIso = c.iso; return@addOnMapClickListener true }
                     false
                 }
+                map.addOnMapLongClickListener { ll -> model.weatherAt = doubleArrayOf(ll.latitude, ll.longitude); true }
                 onMap(map)
             }
             org.maplibre.android.offline.OfflineManager.getInstance(ctx).clearAmbientCache(object : org.maplibre.android.offline.OfflineManager.FileSourceCallback {
@@ -622,8 +792,16 @@ private fun MapPane(model: AppModel, onMap: (MapLibreMap) -> Unit) {
         val sel = model.selected
         val snapshot = Catalog.layers.associate { it.id to model.rev[it.id] }
         val vis = Catalog.layers.associate { it.id to (model.visible[it.id] == true) }
-        LaunchedEffect(snapshot, vis, sel, styled) {
+        LaunchedEffect(snapshot, vis, sel, styled, model.riskRev, model.hours, model.minSev) {
             map.getStyle { style ->
+                (style.getLayer("lyr-risk") as? FillLayer)?.setProperties(PropertyFactory.fillColor(riskFill(model.risk)))
+                val cutoff = if (model.hours > 0) System.currentTimeMillis() / 1000 - model.hours * 3600L else 0L
+                val tm = Expression.coalesce(Expression.toNumber(Expression.get("tm")), Expression.literal(0))
+                val sevOk = Expression.gte(Expression.coalesce(Expression.toNumber(Expression.get("sev")), Expression.literal(0)), Expression.literal(model.minSev))
+                val filt = Expression.all(sevOk, Expression.any(Expression.eq(tm, Expression.literal(0)), Expression.gte(tm, Expression.literal(cutoff))))
+                for (l in Catalog.layers.filter { it.onList }) for (id in layerIds(l)) when (val ly = style.getLayer(id)) {
+                    is CircleLayer -> ly.setFilter(filt); is FillLayer -> ly.setFilter(filt); is LineLayer -> ly.setFilter(filt); else -> {}
+                }
                 for (l in Catalog.layers) {
                     if (l.fetch != null && snapshot[l.id] != null && loaded[l.id] != snapshot[l.id]) {
                         style.getSourceAs<GeoJsonSource>("src-${l.id}")?.setUri(java.net.URI("file://" + model.file(l.id).absolutePath))

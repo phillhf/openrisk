@@ -40,7 +40,7 @@ data class Status(val state: String = "idle", val message: String = "", val time
 
 class AppModel(app: Application) : AndroidViewModel(app) {
     private val dir = File(app.filesDir, "cache").apply { mkdirs() }
-    private val prefs = app.getSharedPreferences("openrisk", 0)
+    val prefs = app.getSharedPreferences("openrisk", 0)
     private val mapDir = File(app.filesDir, "map").apply { mkdirs() }
     /** Grobe Weltkarte (Länder, Hauptstädte); wird beim ersten Start von selbst geladen. */
     val mapFile = File(mapDir, "world-z5.pmtiles")
@@ -55,6 +55,48 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     var refreshing by mutableStateOf(false)
     var notify by mutableStateOf(prefs.getBoolean("notify", false))
     var notifyMin by mutableStateOf(prefs.getInt("notifyMin", 3))
+
+    // Filter: Zeitraum in Stunden (0 = alles) und Mindeststufe
+    var hours by mutableIntStateOf(prefs.getInt("hours", 0))
+    var minSev by mutableIntStateOf(prefs.getInt("minSev", 1))
+    fun setFilter(h: Int, s: Int) { hours = h; minSev = s; prefs.edit().putInt("hours", h).putInt("minSev", s).apply() }
+    fun passes(e: Ev): Boolean = e.sev >= minSev && (hours <= 0 || e.time <= 0 || e.time >= System.currentTimeMillis() / 1000 - hours * 3600L)
+
+    // Länder-Risiko, Länderinfo, Wetterpunkt, Lagebericht
+    var risk by mutableStateOf<List<Risk>>(emptyList())
+    var riskRev by mutableIntStateOf(0)
+    var countryIso by mutableStateOf<String?>(null)
+    var weatherAt by mutableStateOf<DoubleArray?>(null)
+    var briefOpen by mutableStateOf(false)
+    var briefText by mutableStateOf(prefs.getString("brief_text", "") ?: "")
+    var briefTime by mutableStateOf(prefs.getLong("brief_time", 0))
+    var briefBusy by mutableStateOf(false)
+    var briefError by mutableStateOf("")
+
+    fun scheduleRisk() {
+        val snap = HashMap(events)
+        viewModelScope.launch(Dispatchers.IO) {
+            val r = try { RiskIndex.compute(snap, System.currentTimeMillis() / 1000) } catch (e: Exception) { return@launch }
+            withContext(Dispatchers.Main) { risk = r; riskRev++ }
+        }
+    }
+
+    fun makeBrief() {
+        if (briefBusy) return
+        briefBusy = true; briefError = ""
+        val snap = HashMap(events); val rk = risk
+        viewModelScope.launch {
+            try {
+                val text = withContext(Dispatchers.IO) { Brief.generate(prefs, Brief.facts(snap, rk, System.currentTimeMillis() / 1000)) }
+                briefText = text; briefTime = System.currentTimeMillis() / 1000
+                prefs.edit().putString("brief_text", text).putLong("brief_time", briefTime).apply()
+            } catch (e: java.net.UnknownHostException) { briefError = "KI-Dienst nicht erreichbar (Adresse prüfen)"
+            } catch (e: java.net.ConnectException) { briefError = "KI-Dienst nicht erreichbar (Adresse prüfen, läuft Ollama?)"
+            } catch (e: java.net.SocketTimeoutException) { briefError = "Zeitüberschreitung – das Modell braucht zu lange"
+            } catch (e: Exception) { briefError = e.message ?: e.javaClass.simpleName }
+            briefBusy = false
+        }
+    }
 
     // Offline-Karte
     var mapProgress by mutableStateOf(-1f)
@@ -91,7 +133,11 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     var testCam: DoubleArray? = null
 
     init {
-        App.dir = app.filesDir
+        App.dir = app.filesDir; App.ctx = app.applicationContext; App.prefs = prefs
+        // seit 2026.12.9.2 gibt es Militärbasen und Kasernen getrennt: alte gemeinsame Datei verwerfen
+        if (!prefs.getBoolean("mig_bases", false)) {
+            File(dir, "bases.json").delete(); File(dir, "bases-all.json").delete(); prefs.edit().putBoolean("mig_bases", true).remove("count_bases").apply()
+        }
         for (l in Catalog.layers) {
             visible[l.id] = prefs.getBoolean("vis_${l.id}", l.defaultOn)
             if (l.fetch == null) continue
@@ -105,10 +151,12 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         }
         refresh(force = false)
         loadWorld()
+        if (visible["risk"] == true) scheduleRisk()
     }
 
     fun setVisible(id: String, on: Boolean) {
         visible[id] = on; prefs.edit().putBoolean("vis_$id", on).apply()
+        if (on && id == "risk") { refresh(force = false); scheduleRisk() }
         if (on) Catalog.layers.firstOrNull { it.id == id }?.let { if (it.fetch != null && rev[id] == null) viewModelScope.launch { load(it, true) } }
     }
 
@@ -133,6 +181,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
                 rev[l.id] = (rev[l.id] ?: 0) + 1
                 if (l.onList) events[l.id] = out.list
                 status[l.id] = Status("ok", "", System.currentTimeMillis() / 1000, out.count)
+                if (visible["risk"] == true && l.id in RiskIndex.sources) scheduleRisk()
             }
         } catch (e: Exception) {
             withContext(Dispatchers.Main) {
@@ -146,7 +195,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         if (refreshing) return
         refreshing = true
         viewModelScope.launch {
-            Catalog.layers.filter { it.fetch != null && (visible[it.id] == true) }.map { l -> async { load(l, force) } }.awaitAll()
+            Catalog.layers.filter { it.fetch != null && (visible[it.id] == true || (visible["risk"] == true && it.id in RiskIndex.sources)) }.map { l -> async { load(l, force) } }.awaitAll()
             refreshing = false
         }
     }
