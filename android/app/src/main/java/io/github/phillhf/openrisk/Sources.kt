@@ -15,12 +15,13 @@ import java.util.zip.GZIPInputStream
 data class Ev(
     val id: String, val layer: String, val title: String, val text: String,
     val lat: Double, val lon: Double, val sev: Int, val time: Long, val source: String, val url: String = "",
+    val lbl: String = "", val gone: Boolean = false,
 )
 
 /** Ergebnis eines Abrufs: GeoJSON für die Karte, Anzahl und (für Listen-Ebenen) die Ereignisse. */
 class Out(val json: String?, val count: Int, val list: List<Ev> = emptyList())
 
-enum class Render { CIRCLE, FILL, LINE, RASTER, ARROW }
+enum class Render { CIRCLE, FILL, LINE, RASTER, ARROW, TERRAIN }
 
 /**
  * Eine Ebene der Karte. fetch liefert GeoJSON (null bei Raster). describe macht aus den Eigenschaften
@@ -29,7 +30,7 @@ enum class Render { CIRCLE, FILL, LINE, RASTER, ARROW }
 class Layer(
     val id: String, val label: String, val color: Int, val group: String, val render: Render,
     val onList: Boolean = false, val defaultOn: Boolean = true, val small: Boolean = false, val cluster: Boolean = false,
-    val rasterUrl: String? = null, val ttlMin: Int = 0, val colorProp: String? = null,
+    val rasterUrl: String? = null, val ttlMin: Int = 0, val colorProp: String? = null, val labelZoom: Float = 0f,
     val describe: (JSONObject) -> Triple<String, String, Int> = { Triple(it.optString("t", "Eintrag"), it.optString("x"), it.optInt("sev", 1)) },
     val fetch: (() -> Out)? = null,
 )
@@ -208,6 +209,10 @@ fun collection(list: List<Ev>): String {
         sb.append("{\"type\":\"Feature\",\"properties\":{\"id\":").append(esc(e.id)).append(",\"sev\":").append(e.sev)
             .append(",\"t\":").append(esc(e.title)).append(",\"x\":").append(esc(e.text)).append(",\"s\":").append(esc(e.source))
             .append(",\"u\":").append(esc(e.url)).append(",\"tm\":").append(e.time)
+        val lbl = if (e.lbl.isNotBlank()) e.lbl else if (e.layer == "radiation") e.title.substringBefore(' ') else ""
+        if (lbl.isNotBlank()) sb.append(",\"lbl\":").append(esc(lbl))
+        if (e.gone) sb.append(",\"gone\":1")
+        sb
             .append("},\"geometry\":{\"type\":\"Point\",\"coordinates\":[").append(e.lon).append(',').append(e.lat).append("]}}")
     }
     return sb.append("]}").toString()
@@ -226,7 +231,7 @@ fun eventsOf(layer: String, json: String): List<Ev> {
         var lat = p.optDouble("lat", Double.NaN); var lon = p.optDouble("lon", Double.NaN)
         if (g != null && g.optString("type") == "Point") { val c = g.getJSONArray("coordinates"); lon = c.getDouble(0); lat = c.getDouble(1) }
         if (lat.isNaN() || lon.isNaN()) continue
-        out += Ev(p.optString("id", "$layer$i"), layer, p.optString("t"), p.optString("x"), lat, lon, p.optInt("sev", 1), p.optLong("tm"), p.optString("s"), p.optString("u"))
+        out += Ev(p.optString("id", "$layer$i"), layer, p.optString("t"), p.optString("x"), lat, lon, p.optInt("sev", 1), p.optLong("tm"), p.optString("s"), p.optString("u"), p.optString("lbl"), p.optInt("gone") == 1)
     }
     return out
 }
@@ -524,7 +529,7 @@ object Sources {
             if (!v[7].isNaN()) parts += "%.0f %% Feuchte".format(v[7])
             if (!v[8].isNaN()) parts += "%.0f hPa".format(v[8])
             val gust = if (v[5].isNaN()) 0.0 else v[5]
-            out += Ev("st:$id", "stations", label[id] ?: id, parts.joinToString(" · "), v[1], v[2], if (gust >= 120) 4 else if (gust >= 100) 3 else if (gust >= 75) 2 else 1, v[0].toLong(), "DWD")
+            out += Ev("st:$id", "stations", label[id] ?: id, parts.joinToString(" · "), v[1], v[2], if (gust >= 120) 4 else if (gust >= 100) 3 else if (gust >= 75) 2 else 1, v[0].toLong(), "DWD", lbl = if (v[3].isNaN()) "" else "%.0f°".format(v[3]))
         }
         if (out.isEmpty()) throw IllegalStateException("keine aktuellen Stationsmeldungen")
         return ofEvents(out)
@@ -646,6 +651,39 @@ object Sources {
         return ofEvents(list)
     }
 
+    /** Wetter der großen Städte (Open-Meteo): größte Stadt je Land zuerst, dann nach Einwohnern, höchstens 150. */
+    fun cityWeather(): Out {
+        val arr = JSONObject(App.ctx.assets.open("gazetteer.json").bufferedReader().use { it.readText() }).getJSONArray("places")
+        val all = (0 until arr.length()).map { arr.getJSONObject(it) }.sortedByDescending { it.optInt("pop") }
+        val seen = HashSet<String>(); val first = ArrayList<JSONObject>(); val rest = ArrayList<JSONObject>()
+        for (p in all) (if (seen.add(p.getString("iso"))) first else rest) += p
+        val cities = (first + rest).take(150)
+        val now = System.currentTimeMillis() / 1000
+        val out = mutableListOf<Ev>()
+        for (batch in cities.chunked(50)) {
+            val url = "https://api.open-meteo.com/v1/forecast?latitude=" + batch.joinToString(",") { it.getDouble("lat").toString() } + "&longitude=" + batch.joinToString(",") { it.getDouble("lon").toString() } +
+                "&current=temperature_2m,wind_speed_10m,wind_gusts_10m,precipitation,weather_code&timezone=UTC"
+            val text = Http.get(url, 60_000)
+            val res = if (text.trimStart().startsWith("[")) JSONArray(text) else JSONArray().put(JSONObject(text))
+            for (i in 0 until minOf(res.length(), batch.size)) {
+                val cur = res.getJSONObject(i).optJSONObject("current") ?: continue
+                val t = cur.optDouble("temperature_2m"); val gust = cur.optDouble("wind_gusts_10m"); val code = cur.optInt("weather_code"); val rain = cur.optDouble("precipitation")
+                if (t.isNaN()) continue
+                var sev = 1
+                if (!gust.isNaN() && gust >= 75) sev = maxOf(sev, if (gust >= 120) 4 else if (gust >= 100) 3 else 2)
+                if (t >= 40) sev = maxOf(sev, if (t >= 45) 3 else 2)
+                if (t <= -35) sev = maxOf(sev, 2)
+                if (code in 95..99) sev = maxOf(sev, 2)
+                if (!rain.isNaN() && rain >= 20) sev = maxOf(sev, 2)
+                val parts = listOfNotNull("%.1f °C".format(t), PointWeather.codes[code], if (!cur.isNull("wind_speed_10m")) "Wind %.0f km/h".format(cur.optDouble("wind_speed_10m")) + (if (!gust.isNaN()) " (Böen %.0f)".format(gust) else "") else null)
+                val p = batch[i]
+                out += Ev("city:${p.getString("name")}:${p.getString("iso")}", "cityweather", p.getString("name"), parts.joinToString(" · "), p.getDouble("lat"), p.getDouble("lon"), sev, now, "Open-Meteo", lbl = "%.0f°".format(t))
+            }
+        }
+        if (out.isEmpty()) throw IllegalStateException("keine Wetterdaten")
+        return ofEvents(out)
+    }
+
     fun aircraft(): Out {
         var data: JSONObject? = null
         for (url in listOf("https://api.adsb.lol/v2/mil", "https://opendata.adsb.fi/api/v2/mil")) {
@@ -729,12 +767,13 @@ object Catalog {
         // ---- Wetter
         Layer("radar", "Regenradar (DWD)", c(0xFF38BDF8), "Wetter", Render.RASTER, defaultOn = false,
             rasterUrl = "https://maps.dwd.de/geoserver/dwd/wms?service=WMS&version=1.1.1&request=GetMap&layers=dwd:Niederschlagsradar&styles=&format=image/png&transparent=true&srs=EPSG:3857&width=256&height=256&bbox={bbox-epsg-3857}"),
-        Layer("stations", "Wetterstationen (DWD)", c(0xFF2DD4BF), "Wetter", Render.CIRCLE, defaultOn = false, small = true, ttlMin = 30, fetch = Sources::stations),
+        Layer("cityweather", "Städtewetter", c(0xFF3DD6D0), "Wetter", Render.CIRCLE, defaultOn = false, small = true, labelZoom = 2f, ttlMin = 60, fetch = Sources::cityWeather),
+        Layer("stations", "Wetterstationen (DWD)", c(0xFF2DD4BF), "Wetter", Render.CIRCLE, defaultOn = false, small = true, labelZoom = 6f, ttlMin = 30, fetch = Sources::stations),
         Layer("clouds", "Wolken (Satellit)", c(0xFFE2E8F0), "Wetter", Render.RASTER, defaultOn = false,
             rasterUrl = "https://view.eumetsat.int/geoserver/ows?service=WMS&version=1.3.0&request=GetMap&layers=mtg_fd:ir105_hrfi&styles=&crs=EPSG:3857&width=256&height=256&bbox={bbox-epsg-3857}&format=image/png&transparent=true"),
         Layer("wind", "Wind (Europa)", c(0xFFA7F3D0), "Wetter", Render.ARROW, defaultOn = false, ttlMin = 90, fetch = Sources::wind),
         // ---- Strahlung & Lage
-        Layer("radiation", "Strahlung (DE, BE, weltweit)", c(0xFFA855F7), "Strahlung & Lage", Render.CIRCLE, small = true, cluster = true, ttlMin = 30, fetch = Sources::radiation),
+        Layer("radiation", "Strahlung (DE, BE, weltweit)", c(0xFFA855F7), "Strahlung & Lage", Render.CIRCLE, small = true, cluster = true, labelZoom = 7f, ttlMin = 30, fetch = Sources::radiation),
         Layer("radon", "Radon (BfS)", c(0xFFF5D90A), "Strahlung & Lage", Render.FILL, defaultOn = false, ttlMin = 60 * 24 * 30,
             describe = { Triple(it.optString("name"), if (it.has("bq")) "Radon in Wohnräumen: ${it.optInt("bq")} Bq/m³ (Referenzwert 300)" else "", if (it.optInt("bq") >= 300) 3 else if (it.optInt("bq") >= 100) 2 else 1) },
             fetch = { Static.geo("radon") }),
@@ -749,6 +788,7 @@ object Catalog {
             describe = { Triple(it.optString("name").ifBlank { "Militäranlage" }, nameType(it, "type"), 1) }, fetch = { Sources.bases(false) }),
         Layer("barracks", "Kasernen", c(0xFFA8A29E), "Militär", Render.CIRCLE, defaultOn = false, small = true, cluster = true, ttlMin = 60 * 24 * 30,
             describe = { Triple(it.optString("name").ifBlank { "Kaserne" }, nameType(it, "operator"), 1) }, fetch = { Sources.bases(true) }),
+        Layer("terrain", "Gelände (Schummerung, Höhenlinien; braucht Netz)", c(0xFFB08850), "Karte & Gelände", Render.TERRAIN, defaultOn = false),
         // ---- Infrastruktur
         Layer("nuclear", "Kernkraftwerke", c(0xFFFACC15), "Infrastruktur", Render.CIRCLE, defaultOn = false, ttlMin = 60 * 24 * 30,
             describe = { Triple(it.optString("name"), listOf(it.optString("country"), "${it.optInt("reactors")} Reaktoren", "${it.optInt("active")} aktiv", if (it.optInt("mw") > 0) "${it.optInt("mw")} MW" else "").filter { s -> s.isNotBlank() }.joinToString(" · "), if (it.optInt("active") > 0) 2 else 1) },
@@ -773,5 +813,7 @@ object Catalog {
         Layer("telecom", "Fernmeldeleitungen (DE)", c(0xFFF97316), "Deutschland (OpenStreetMap)", Render.LINE, defaultOn = false, ttlMin = 60 * 24 * 30,
             describe = { Triple("Fernmelde-/Glasfaserleitung", nameType(it, "operator", "medium", "location"), 1) }, fetch = { Static.geo("telecom") }),
     )
+    /** Ebenen, deren Ereignisse für Suche, Spuren und Ortsinfo im Speicher bleiben, ohne in der Liste zu stehen. */
+    val keep = setOf("aircraft", "ships", "stations", "radiation")
     val groups: List<String> = layers.map { it.group }.distinct()
 }

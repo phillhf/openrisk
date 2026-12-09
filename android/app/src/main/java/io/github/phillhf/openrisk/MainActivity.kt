@@ -177,7 +177,7 @@ private fun Screen(model: AppModel) {
     val sheet = rememberBottomSheetScaffoldState()
     val list = Catalog.layers.filter { it.onList && model.visible[it.id] == true }
         .flatMap { model.events[it.id].orEmpty() }.filter { model.passes(it) }.sortedWith(compareByDescending<Ev> { it.sev }.thenByDescending { it.time })
-    val total = model.events.values.sumOf { it.size }
+    val total = Catalog.layers.filter { it.onList }.sumOf { l -> model.events[l.id].orEmpty().count { !it.gone } }
     val newest = model.status.values.maxOfOrNull { it.time } ?: 0L
     val done = model.status.values.count { it.state == "ok" || it.state == "error" }
 
@@ -238,6 +238,7 @@ private fun Screen(model: AppModel) {
                         }
                     }
                     ActionChip(if (model.hours > 0 || model.minSev > 1) "Filter: ${hoursLabel(model.hours)}${if (model.minSev > 1) " · ab ${SevName[model.minSev]}" else ""}" else "Zeitraum", model.hours > 0 || model.minSev > 1) { filterOpen = true }
+                    ActionChip(if (model.at != null) "Rückblick: ${ago(model.at!!)}" else "Rückblick", model.at != null) { model.rewindOpen = true }
                     ActionChip("Lagebericht", false) { model.briefOpen = true }
                     for (l in Catalog.layers.filter { it.group == Catalog.RISK_GROUP || it.id == "radiation" }) LayerChip(l, model.events[l.id]?.size ?: model.status[l.id]?.count ?: 0, model.visible[l.id] == true, model.status[l.id]?.state == "error") {
                         model.setVisible(l.id, model.visible[l.id] != true)
@@ -257,8 +258,12 @@ private fun Screen(model: AppModel) {
                         if (e.text.isNotBlank()) Text(e.text, color = Text1.copy(alpha = .85f), fontSize = 14.sp, modifier = Modifier.padding(start = 20.dp, top = 2.dp, end = 10.dp))
                         Text(listOf(SevName[e.sev], e.source, ago(e.time)).filterNotNull().filter { it.isNotBlank() }.joinToString(" · "),
                             color = Muted, fontSize = 12.sp, modifier = Modifier.padding(start = 20.dp, top = 4.dp))
-                        if (e.url.isNotBlank()) TextButton(onClick = { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(e.url))) },
-                            modifier = Modifier.padding(start = 10.dp)) { Text("Quelle öffnen") }
+                        Row {
+                            if (e.url.isNotBlank()) TextButton(onClick = { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(e.url))) },
+                                modifier = Modifier.padding(start = 10.dp)) { Text("Quelle öffnen") }
+                            if (e.layer == "stations" || e.layer == "cityweather" || (e.layer == "radiation" && e.id.startsWith("bfs:"))) TextButton(onClick = { model.historyOf = e }) { Text("Verlauf") }
+                            if (e.layer == "aircraft" || e.layer == "ships") Text(if (Tracks.get(e.id).size >= 2) "Spur der letzten Stunden eingezeichnet" else "Spur: noch keine Bewegung aufgezeichnet", color = Muted, fontSize = 11.sp, modifier = Modifier.align(Alignment.CenterVertically).padding(start = 10.dp))
+                        }
                     }
                 }
             }
@@ -270,7 +275,9 @@ private fun Screen(model: AppModel) {
     if (filterOpen) FilterSheet(model) { filterOpen = false }
     if (model.briefOpen) BriefSheet(model) { model.briefOpen = false }
     model.countryIso?.let { CountrySheet(model, it) { model.countryIso = null } }
-    model.weatherAt?.let { WeatherSheet(it) { model.weatherAt = null } }
+    model.weatherAt?.let { PlaceSheet(model, it) { model.weatherAt = null } }
+    if (model.rewindOpen) RewindSheet(model) { model.rewindOpen = false }
+    model.historyOf?.let { HistorySheet(it) { model.historyOf = null } }
 }
 
 private fun hoursLabel(h: Int) = when (h) { 0 -> "alle"; 1 -> "1 Std"; 6 -> "6 Std"; 24 -> "24 Std"; 48 -> "48 Std"; 168 -> "7 Tage"; else -> "$h Std" }
@@ -365,33 +372,126 @@ private fun CountrySheet(model: AppModel, iso: String, close: () -> Unit) {
     }
 }
 
+@Composable
+private fun Chart(series: History.Series) {
+    val pts = series.points
+    if (pts.size < 2) { Text("Keine Verlaufsdaten vorhanden.", color = Muted, fontSize = 13.sp); return }
+    val lo = pts.minOf { it.second }; val hi = pts.maxOf { it.second }
+    val span = if (hi - lo < 0.001) 1.0 else hi - lo
+    val t0 = pts.first().first; val t1 = pts.last().first
+    val now = System.currentTimeMillis() / 1000
+    val unit = series.unit
+    Column {
+        androidx.compose.foundation.Canvas(Modifier.fillMaxWidth().height(160.dp).padding(top = 6.dp)) {
+            fun x(t: Long) = size.width * (t - t0).toFloat() / maxOf(1L, t1 - t0)
+            fun y(v: Double) = size.height * (1f - ((v - lo) / span).toFloat())
+            for (k in 0..3) drawLine(Line, androidx.compose.ui.geometry.Offset(0f, size.height * k / 3f), androidx.compose.ui.geometry.Offset(size.width, size.height * k / 3f), 1f)
+            if (now in t0..t1) drawLine(Muted, androidx.compose.ui.geometry.Offset(x(now), 0f), androidx.compose.ui.geometry.Offset(x(now), size.height), 2f)
+            val path = androidx.compose.ui.graphics.Path()
+            pts.forEachIndexed { i, (t, v) -> if (i == 0) path.moveTo(x(t), y(v)) else path.lineTo(x(t), y(v)) }
+            drawPath(path, Color(0xFF4C8DF6), style = androidx.compose.ui.graphics.drawscope.Stroke(width = 4f))
+        }
+        Row(Modifier.fillMaxWidth().padding(top = 4.dp)) {
+            val fmt = java.text.SimpleDateFormat("dd.MM. HH:mm", java.util.Locale.GERMANY)
+            Text(fmt.format(java.util.Date(t0 * 1000)), color = Muted, fontSize = 11.sp, modifier = Modifier.weight(1f))
+            Text("%.2f–%.2f %s".format(lo, hi, unit), color = Muted, fontSize = 11.sp)
+            Text(fmt.format(java.util.Date(t1 * 1000)), color = Muted, fontSize = 11.sp, modifier = Modifier.weight(1f), textAlign = androidx.compose.ui.text.style.TextAlign.End)
+        }
+        Text("${series.title} · Quelle: ${series.source}" + if (t1 > now + 3600) " · senkrechte Linie = jetzt" else "", color = Muted, fontSize = 11.sp, modifier = Modifier.padding(top = 2.dp))
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun WeatherSheet(at: DoubleArray, close: () -> Unit) {
-    var data by remember(at) { mutableStateOf<Pair<PointWeather.Now, List<PointWeather.Day>>?>(null) }
-    var failed by remember(at) { mutableStateOf(false) }
-    LaunchedEffect(at) {
-        try { data = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { PointWeather.load(at[0], at[1]) } } catch (e: Exception) { failed = true }
+private fun HistorySheet(e: Ev, close: () -> Unit) {
+    var series by remember(e.id) { mutableStateOf<History.Series?>(null) }
+    var failed by remember(e.id) { mutableStateOf(false) }
+    LaunchedEffect(e.id) {
+        try {
+            series = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                when {
+                    e.layer == "radiation" -> History.radiation(e.id.removePrefix("bfs:"))
+                    e.layer == "stations" -> History.station(e.lat, e.lon)
+                    else -> History.point(e.lat, e.lon)
+                }
+            }
+        } catch (x: Exception) { failed = true }
     }
     ModalBottomSheet(onDismissRequest = close, containerColor = Panel, contentColor = Text1) {
+        Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 20.dp).padding(bottom = 24.dp)) {
+            Text(e.title, fontWeight = FontWeight.Bold, fontSize = 20.sp)
+            Text(e.text, color = Muted, fontSize = 12.sp)
+            val s = series
+            if (s != null) Chart(s) else if (failed) Text("Verlauf konnte nicht geladen werden (Netz prüfen).", color = Color(0xFFFBBF24), fontSize = 13.sp, modifier = Modifier.padding(top = 12.dp))
+            else Text("Lade Verlauf …", color = Muted, fontSize = 13.sp, modifier = Modifier.padding(top = 12.dp))
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun RewindSheet(model: AppModel, close: () -> Unit) {
+    var value by remember { mutableStateOf(if (model.at == null) 0f else ((System.currentTimeMillis() / 1000 - model.at!!) / 3600f)) }
+    ModalBottomSheet(onDismissRequest = close, containerColor = Panel, contentColor = Text1) {
+        Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 20.dp).padding(bottom = 24.dp)) {
+            Text("Rückblick", fontWeight = FontWeight.Bold, fontSize = 20.sp)
+            Text("Zeigt die Lage zu einem früheren Zeitpunkt. Die App merkt sich Meldungen bis zu 14 Tage, auch wenn die Dienste sie nicht mehr liefern – ältere Zeitpunkte sind also erst nach einigen Tagen Nutzung gefüllt.", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
+            Text(if (value < 0.5f) "Jetzt" else if (value < 48) "vor %.0f Std".format(value) else "vor %.1f Tagen".format(value / 24), fontSize = 18.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 16.dp))
+            androidx.compose.material3.Slider(value = value, onValueChange = { value = it }, valueRange = 0f..336f, onValueChangeFinished = { model.setBack(value.toDouble()) })
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                for ((h, t) in listOf(0 to "Jetzt", 6 to "6 Std", 24 to "1 Tag", 72 to "3 Tage", 168 to "7 Tage")) FilterChip(selected = false, onClick = { value = h.toFloat(); model.setBack(h.toDouble()) }, label = { Text(t) })
+            }
+            Button(onClick = { model.play() }, modifier = Modifier.padding(top = 14.dp)) { Text(if (model.playing) "Zeitraffer anhalten" else "Zeitraffer: letzte 24 Stunden abspielen") }
+            Text("Der Zeitraum (Chip „Zeitraum“) bestimmt, wie viele Stunden vor dem gewählten Zeitpunkt sichtbar sind (ohne Auswahl: 24).", color = Muted, fontSize = 11.sp, modifier = Modifier.padding(top = 10.dp))
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PlaceSheet(model: AppModel, at: DoubleArray, close: () -> Unit) {
+    val name = model.placeName
+    var weather by remember(at) { mutableStateOf<Pair<PointWeather.Now, List<PointWeather.Day>>?>(null) }
+    var curve by remember(at) { mutableStateOf<History.Series?>(null) }
+    var radon by remember(at) { mutableStateOf<Pair<String, Int>?>(null) }
+    var failed by remember(at) { mutableStateOf(false) }
+    val country = CountryGeo.at(at[0], at[1])
+    LaunchedEffect(at) {
+        val io = kotlinx.coroutines.Dispatchers.IO
+        try { weather = kotlinx.coroutines.withContext(io) { PointWeather.load(at[0], at[1]) } } catch (e: Exception) { failed = true }
+        try { curve = kotlinx.coroutines.withContext(io) { History.point(at[0], at[1]) } } catch (e: Exception) { }
+        if (country?.iso == "DEU") try { radon = kotlinx.coroutines.withContext(io) { Radon.at(at[0], at[1]) } } catch (e: Exception) { }
+    }
+    fun nearest(layer: String, maxKm: Double) = model.events[layer].orEmpty().minByOrNull { distKm(at[0], at[1], it.lat, it.lon) }?.takeIf { distKm(at[0], at[1], it.lat, it.lon) <= maxKm }
+    val station = nearest("stations", 80.0)
+    val rad = nearest("radiation", 60.0)
+    val near = Catalog.layers.filter { it.onList }.flatMap { l -> model.events[l.id].orEmpty().filter { !it.gone && it.sev >= 2 && distKm(at[0], at[1], it.lat, it.lon) <= 100 } }
+        .sortedWith(compareByDescending<Ev> { it.sev }.thenByDescending { it.time }).take(6)
+    ModalBottomSheet(onDismissRequest = close, containerColor = Panel, contentColor = Text1) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).navigationBarsPadding().padding(horizontal = 20.dp).padding(bottom = 24.dp)) {
-            Text("Wetter hier", fontWeight = FontWeight.Bold, fontSize = 20.sp)
-            Text("%.3f, %.3f".format(at[0], at[1]) + (CountryGeo.at(at[0], at[1])?.let { " · ${it.name}" } ?: ""), color = Muted, fontSize = 12.sp)
-            val d = data
-            if (d != null) {
-                val (n, days) = d
+            Text(name.ifBlank { "Ort auf der Karte" }, fontWeight = FontWeight.Bold, fontSize = 22.sp)
+            Text("%.3f, %.3f".format(at[0], at[1]) + (country?.let { " · ${it.name}" } ?: ""), color = Muted, fontSize = 12.sp)
+            val w = weather
+            if (w != null) {
+                val (n, days) = w
                 Text("%.1f °C".format(n.temp), fontSize = 36.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 10.dp))
                 Text(PointWeather.codes[n.code] ?: "", fontSize = 15.sp)
                 Text("gefühlt %.1f °C · Wind %.0f km/h (Böen %.0f) · %.0f %% Feuchte · %.0f hPa · %.1f mm/h".format(n.feels, n.wind, n.gust, n.humidity, n.pressure, n.rain), color = Muted, fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp))
+                curve?.let { Chart(it) }
                 Text("VORHERSAGE", color = Muted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 18.dp, bottom = 2.dp))
                 for (day in days) Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(day.date.takeLast(5).split("-").reversed().joinToString("."), color = Muted, fontSize = 13.sp, modifier = Modifier.width(60.dp))
                     Text(PointWeather.codes[day.code] ?: "", fontSize = 14.sp, modifier = Modifier.weight(1f))
                     Text("%.0f / %.0f °C · %.1f mm · Böen %.0f".format(day.max, day.min, day.rain, day.gust), fontSize = 12.sp, color = Muted)
                 }
-                Text("Daten: Open-Meteo", color = Muted, fontSize = 11.sp, modifier = Modifier.padding(top = 14.dp))
             } else if (failed) Text("Wetter konnte nicht geladen werden (Netz prüfen).", color = Color(0xFFFBBF24), fontSize = 13.sp, modifier = Modifier.padding(top = 12.dp))
             else Text("Lade …", color = Muted, fontSize = 13.sp, modifier = Modifier.padding(top = 12.dp))
+            if (station != null || rad != null || radon != null || near.isNotEmpty()) Text("IN DER NÄHE", color = Muted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 18.dp, bottom = 2.dp))
+            station?.let { Text("Wetterstation ${it.title} (%.0f km): ${it.text}".format(distKm(at[0], at[1], it.lat, it.lon)), fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp)) }
+            rad?.let { Text("Strahlung ${it.title} (%.0f km): ${it.text}".format(distKm(at[0], at[1], it.lat, it.lon)), fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp)) }
+            radon?.let { Text("Radon im Landkreis ${it.first}: ${it.second} Bq/m³ (Referenzwert 300)", fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp)) }
+            for (e in near) EventRow(e) { model.selected = e; close() }
+            Text("Daten: Open-Meteo, DWD, BfS, OpenStreetMap-Kartenlabels", color = Muted, fontSize = 11.sp, modifier = Modifier.padding(top = 14.dp))
         }
     }
 }
@@ -611,6 +711,10 @@ private val EMPTY = "{\"type\":\"FeatureCollection\",\"features\":[]}"
 
 private fun layerIds(l: Layer): List<String> = when {
     l.render == Render.RASTER -> listOf("lyr-${l.id}")
+    l.render == Render.TERRAIN -> listOf("lyr-terrain", "lyr-terrain-c", "lyr-terrain-l")
+    l.id == "cables" -> listOf("lyr-cables", "lyr-cables-p")
+    l.labelZoom > 0f && l.cluster -> listOf("lyr-${l.id}", "lyr-${l.id}-c", "lyr-${l.id}-n", "lyr-${l.id}-t")
+    l.labelZoom > 0f -> listOf("lyr-${l.id}", "lyr-${l.id}-t")
     l.render == Render.FILL -> listOf("lyr-${l.id}", "lyr-${l.id}-o")
     l.cluster -> listOf("lyr-${l.id}", "lyr-${l.id}-c", "lyr-${l.id}-n")
     else -> listOf("lyr-${l.id}")
@@ -623,7 +727,7 @@ private fun styleJson(ctx: android.content.Context, model: AppModel): String {
         model.countries.forEach { if (model.countryFile(it).exists()) add(it to model.countryFile(it)) }
         model.states.forEach { if (model.stateFile(it).exists()) add(it to model.stateFile(it)) }
     }
-    if (!hasWorld && regions.isEmpty()) return STYLE
+    if (!hasWorld && regions.isEmpty()) return withDem(org.json.JSONObject(STYLE)).toString()
     val style = if (hasWorld) asset else org.json.JSONObject(STYLE).put("glyphs", asset.getString("glyphs")).put("sprite", asset.getString("sprite"))
     if (hasWorld) style.getJSONObject("sources").getJSONObject("basemap").put("url", "pmtiles://file://" + model.mapFile.absolutePath)
     val base = org.json.JSONObject(ctx.assets.open("style-basemap.json").bufferedReader().use { it.readText() }).getJSONArray("layers")
@@ -640,8 +744,30 @@ private fun styleJson(ctx: android.content.Context, model: AppModel): String {
             layers.put(l)
         }
     }
-    return style.toString()
+    return withDem(style).toString()
 }
+
+private fun placeLabel(map: MapLibreMap, ll: LatLng): String {
+    val pt = map.projection.toScreenLocation(ll)
+    val box = android.graphics.RectF(pt.x - 40, pt.y - 40, pt.x + 40, pt.y + 40)
+    val kinds = setOf("locality", "neighbourhood", "macrohood", "region", "county")
+    for (f in map.queryRenderedFeatures(box)) {
+        val p = f.properties() ?: continue
+        if (p.has("name") && p.has("kind") && p.get("kind").asString in kinds) return p.get("name").asString
+    }
+    return ""
+}
+
+private fun withDem(o: org.json.JSONObject): org.json.JSONObject {
+    o.getJSONObject("sources").put("src-dem", org.json.JSONObject().put("type", "raster-dem").put("tiles", org.json.JSONArray().put("https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png"))
+        .put("tileSize", 256).put("maxzoom", 15).put("encoding", "terrarium"))
+    return o
+}
+
+private fun nuclearColor(): Expression = Expression.match(Expression.get("status"), Expression.color(android.graphics.Color.parseColor("#475569")),
+    Expression.stop("operational", Expression.color(android.graphics.Color.parseColor("#facc15"))), Expression.stop("suspended", Expression.color(android.graphics.Color.parseColor("#60a5fa"))),
+    Expression.stop("construction", Expression.color(android.graphics.Color.parseColor("#fb923c"))), Expression.stop("planned", Expression.color(android.graphics.Color.parseColor("#c084fc"))),
+    Expression.stop("shutdown", Expression.color(android.graphics.Color.parseColor("#64748b"))))
 
 private fun riskFill(list: List<Risk>): Expression {
     val clear = Expression.color(android.graphics.Color.TRANSPARENT)
@@ -665,6 +791,7 @@ private fun addOverlays(style: Style) {
     for (r in order) for (l in Catalog.layers.filter { it.render == r }) {
         val hex = cl(l.color)
         when (r) {
+            Render.TERRAIN -> {}
             Render.RASTER -> {
                 style.addSource(RasterSource("src-${l.id}", TileSet("2.2.0", l.rasterUrl!!), 256))
                 style.addLayer(RasterLayer("lyr-${l.id}", "src-${l.id}").withProperties(PropertyFactory.rasterOpacity(0.55f)))
@@ -684,12 +811,18 @@ private fun addOverlays(style: Style) {
             }
             Render.LINE -> {
                 style.addSource(GeoJsonSource("src-${l.id}", EMPTY))
-                style.addLayer(LineLayer("lyr-${l.id}", "src-${l.id}").withProperties(PropertyFactory.lineColor(l.color), PropertyFactory.lineWidth(1.4f), PropertyFactory.lineOpacity(0.85f)))
+                val line = LineLayer("lyr-${l.id}", "src-${l.id}").withProperties(PropertyFactory.lineColor(l.color), PropertyFactory.lineWidth(1.4f), PropertyFactory.lineOpacity(0.85f))
+                if (l.id == "cables") {
+                    line.setFilter(Expression.not(Expression.toBool(Expression.get("planned"))))
+                    style.addLayer(LineLayer("lyr-cables-p", "src-cables").withFilter(Expression.toBool(Expression.get("planned"))).withProperties(
+                        PropertyFactory.lineColor("#c084fc"), PropertyFactory.lineWidth(1.2f), PropertyFactory.lineOpacity(0.8f), PropertyFactory.lineDasharray(arrayOf(2f, 2f))))
+                }
+                style.addLayer(line)
             }
             Render.CIRCLE -> {
                 style.addSource(if (l.cluster) GeoJsonSource("src-${l.id}", EMPTY, GeoJsonOptions().withCluster(true).withClusterMaxZoom(8).withClusterRadius(48)) else GeoJsonSource("src-${l.id}", EMPTY))
                 val radius = Expression.interpolate(Expression.linear(), Expression.get("sev"), Expression.stop(1, if (l.small) 3f else 5f), Expression.stop(4, if (l.small) 6f else 11f))
-                val dot = CircleLayer("lyr-${l.id}", "src-${l.id}").withProperties(PropertyFactory.circleColor(l.color), PropertyFactory.circleOpacity(0.9f),
+                val dot = CircleLayer("lyr-${l.id}", "src-${l.id}").withProperties(PropertyFactory.circleColor(if (l.id == "nuclear") nuclearColor() else Expression.color(l.color)), PropertyFactory.circleOpacity(0.9f),
                     PropertyFactory.circleStrokeColor("#ffffff"), PropertyFactory.circleStrokeWidth(if (l.small) 0.5f else 1f), PropertyFactory.circleRadius(radius))
                 if (l.cluster) {
                     dot.setFilter(Expression.not(Expression.has("point_count")))
@@ -701,6 +834,9 @@ private fun addOverlays(style: Style) {
                         PropertyFactory.textSize(12f), PropertyFactory.textColor("#0b0f14"), PropertyFactory.textAllowOverlap(true)))
                 }
                 style.addLayer(dot)
+                if (l.labelZoom > 0f) style.addLayer(SymbolLayer("lyr-${l.id}-t", "src-${l.id}").withFilter(Expression.all(Expression.has("lbl"), Expression.not(Expression.has("point_count")))).withProperties(
+                    PropertyFactory.textField(Expression.get("lbl")), PropertyFactory.textFont(arrayOf("Noto Sans Medium")), PropertyFactory.textSize(11f), PropertyFactory.textColor("#ffffff"),
+                    PropertyFactory.textHaloColor("#0a141d"), PropertyFactory.textHaloWidth(1.4f), PropertyFactory.textOffset(arrayOf(0f, -1.1f)), PropertyFactory.textOptional(true)).also { it.minZoom = l.labelZoom })
             }
             Render.ARROW -> {
                 style.addSource(GeoJsonSource("src-${l.id}", EMPTY))
@@ -710,6 +846,19 @@ private fun addOverlays(style: Style) {
             }
         }
     }
+    // Gelände: Schummerung unter den Beschriftungen, Höhenlinien oben
+    val firstSymbol = style.layers.firstOrNull { it is SymbolLayer }?.id
+    val hill = org.maplibre.android.style.layers.HillshadeLayer("lyr-terrain", "src-dem").withProperties(PropertyFactory.hillshadeExaggeration(0.45f),
+        PropertyFactory.hillshadeAccentColor(android.graphics.Color.parseColor("#111111")))
+    if (firstSymbol != null) style.addLayerBelow(hill, firstSymbol) else style.addLayer(hill)
+    style.addSource(GeoJsonSource("src-contours", EMPTY))
+    style.addLayer(LineLayer("lyr-terrain-c", "src-contours").withFilter(Expression.eq(Expression.geometryType(), Expression.literal("MultiLineString"))).withProperties(
+        PropertyFactory.lineColor("#c9b48a"), PropertyFactory.lineOpacity(0.55f), PropertyFactory.lineWidth(Expression.match(Expression.get("idx"), Expression.literal(0.5f), Expression.stop(1, 1.1f)))).also { it.minZoom = 9f })
+    style.addLayer(SymbolLayer("lyr-terrain-l", "src-contours").withFilter(Expression.eq(Expression.geometryType(), Expression.literal("Point"))).withProperties(
+        PropertyFactory.textField(Expression.get("ele")), PropertyFactory.textFont(arrayOf("Noto Sans Medium")), PropertyFactory.textSize(10f), PropertyFactory.textColor("#d9c79c"),
+        PropertyFactory.textHaloColor("#0a141d"), PropertyFactory.textHaloWidth(1.2f)).also { it.minZoom = 11f })
+    style.addSource(GeoJsonSource("src-track", EMPTY))
+    style.addLayer(LineLayer("lyr-track", "src-track").withProperties(PropertyFactory.lineColor("#ffffff"), PropertyFactory.lineWidth(2.2f), PropertyFactory.lineOpacity(0.9f), PropertyFactory.lineDasharray(arrayOf(2f, 1.5f))))
     style.addSource(GeoJsonSource("src-sel", EMPTY))
     style.addLayer(CircleLayer("lyr-sel", "src-sel").withProperties(PropertyFactory.circleColor("#00000000"), PropertyFactory.circleStrokeColor("#ffffff"),
         PropertyFactory.circleStrokeWidth(2.5f), PropertyFactory.circleRadius(17f)))
@@ -739,6 +888,8 @@ private fun MapPane(model: AppModel, onMap: (MapLibreMap) -> Unit) {
     var styled by remember { mutableIntStateOf(0) }
     var first by remember { mutableStateOf(true) }
     val loaded = remember { mutableMapOf<String, Int>() }
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val contourUpdate = remember { arrayOfNulls<() -> Unit>(1) }
     LaunchedEffect(view, model.mapVersion) {
         view.getMapAsync { map ->
             if (first) {
@@ -764,15 +915,29 @@ private fun MapPane(model: AppModel, onMap: (MapLibreMap) -> Unit) {
                         val g = hit.geometry()
                         val lat = if (g is org.maplibre.geojson.Point) g.latitude() else ll.latitude
                         val lon = if (g is org.maplibre.geojson.Point) g.longitude() else ll.longitude
-                        model.selected = Ev("sel", l.id, title.ifBlank { l.label }, text, lat, lon, sev, props.optLong("tm"), props.optString("s").ifBlank { l.label }, props.optString("u"))
+                        model.selected = Ev(props.optString("id").ifBlank { "sel" }, l.id, title.ifBlank { l.label }, text, lat, lon, sev, props.optLong("tm"), props.optString("s").ifBlank { l.label }, props.optString("u"))
                         return@addOnMapClickListener true
                     }
                     if (model.selected != null) { model.selected = null; return@addOnMapClickListener true }
+                    if (map.cameraPosition.zoom >= 8.0) { model.placeName = placeLabel(map, ll); model.weatherAt = doubleArrayOf(ll.latitude, ll.longitude); return@addOnMapClickListener true }
                     val c = CountryGeo.at(ll.latitude, ll.longitude)
                     if (c != null) { model.countryIso = c.iso; return@addOnMapClickListener true }
                     false
                 }
-                map.addOnMapLongClickListener { ll -> model.weatherAt = doubleArrayOf(ll.latitude, ll.longitude); true }
+                var contourJob: kotlinx.coroutines.Job? = null
+                val update: () -> Unit = {
+                    if (model.visible["terrain"] == true) {
+                        val z = map.cameraPosition.zoom; val b = map.projection.visibleRegion.latLngBounds
+                        contourJob?.cancel()
+                        contourJob = scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                            val json = try { Contours.build(b.latitudeSouth, b.longitudeWest, b.latitudeNorth, b.longitudeEast, z) } catch (e: Exception) { null }
+                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { map.getStyle { st -> st.getSourceAs<GeoJsonSource>("src-contours")?.setGeoJson(json ?: EMPTY) } }
+                        }
+                    }
+                }
+                contourUpdate[0] = update
+                map.addOnCameraIdleListener { update() }
+                map.addOnMapLongClickListener { ll -> model.placeName = placeLabel(map, ll); model.weatherAt = doubleArrayOf(ll.latitude, ll.longitude); true }
                 onMap(map)
             }
             org.maplibre.android.offline.OfflineManager.getInstance(ctx).clearAmbientCache(object : org.maplibre.android.offline.OfflineManager.FileSourceCallback {
@@ -792,13 +957,17 @@ private fun MapPane(model: AppModel, onMap: (MapLibreMap) -> Unit) {
         val sel = model.selected
         val snapshot = Catalog.layers.associate { it.id to model.rev[it.id] }
         val vis = Catalog.layers.associate { it.id to (model.visible[it.id] == true) }
-        LaunchedEffect(snapshot, vis, sel, styled, model.riskRev, model.hours, model.minSev) {
+        LaunchedEffect(snapshot, vis, sel, styled, model.riskRev, model.hours, model.minSev, model.at) {
             map.getStyle { style ->
                 (style.getLayer("lyr-risk") as? FillLayer)?.setProperties(PropertyFactory.fillColor(riskFill(model.risk)))
+                val back = model.at
                 val cutoff = if (model.hours > 0) System.currentTimeMillis() / 1000 - model.hours * 3600L else 0L
                 val tm = Expression.coalesce(Expression.toNumber(Expression.get("tm")), Expression.literal(0))
                 val sevOk = Expression.gte(Expression.coalesce(Expression.toNumber(Expression.get("sev")), Expression.literal(0)), Expression.literal(model.minSev))
-                val filt = Expression.all(sevOk, Expression.any(Expression.eq(tm, Expression.literal(0)), Expression.gte(tm, Expression.literal(cutoff))))
+                val timeOk = if (back == null) Expression.any(Expression.eq(tm, Expression.literal(0)), Expression.gte(tm, Expression.literal(cutoff)))
+                    else { val win = (if (model.hours > 0) model.hours else 24) * 3600L; Expression.all(Expression.gt(tm, Expression.literal(back - win)), Expression.lte(tm, Expression.literal(back))) }
+                val goneOk = if (back == null) Expression.eq(Expression.coalesce(Expression.toNumber(Expression.get("gone")), Expression.literal(0)), Expression.literal(0)) else Expression.literal(true)
+                val filt = Expression.all(sevOk, timeOk, goneOk)
                 for (l in Catalog.layers.filter { it.onList }) for (id in layerIds(l)) when (val ly = style.getLayer(id)) {
                     is CircleLayer -> ly.setFilter(filt); is FillLayer -> ly.setFilter(filt); is LineLayer -> ly.setFilter(filt); else -> {}
                 }
@@ -810,6 +979,8 @@ private fun MapPane(model: AppModel, onMap: (MapLibreMap) -> Unit) {
                     for (id in layerIds(l)) style.getLayer(id)?.setProperties(PropertyFactory.visibility(if (vis[l.id] == true) "visible" else "none"))
                 }
                 style.getSourceAs<GeoJsonSource>("src-sel")?.setGeoJson(if (sel == null) EMPTY else collection(listOf(sel)))
+                style.getSourceAs<GeoJsonSource>("src-track")?.setGeoJson(if (sel != null && (sel.layer == "aircraft" || sel.layer == "ships")) Tracks.geojson(sel.id) else EMPTY)
+                contourUpdate[0]?.invoke()
             }
         }
     }
@@ -849,10 +1020,14 @@ private fun SearchSheet(model: AppModel, close: () -> Unit) {
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     ModalBottomSheet(onDismissRequest = close, containerColor = Panel, contentColor = Text1) {
         Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 20.dp).padding(bottom = 16.dp)) {
-            Text("Ort suchen", fontWeight = FontWeight.Bold, fontSize = 20.sp)
+            Text("Suchen", fontWeight = FontWeight.Bold, fontSize = 20.sp)
             Spacer(Modifier.height(12.dp))
+            androidx.compose.material3.OutlinedTextField(value = text, onValueChange = { text = it; hits = if (have && it.length >= 2) PlaceSearch.search(it) else emptyList() },
+                modifier = Modifier.fillMaxWidth(), singleLine = true, placeholder = { Text("Ort, Land, Flugzeug, Schiff …") })
+            val cars = if (text.length >= 2) (model.events["aircraft"].orEmpty() + model.events["ships"].orEmpty()).filter {
+                it.title.contains(text, true) || it.text.contains(text, true) || it.id.contains(text, true) }.take(8) else emptyList()
             if (!have) {
-                Text("Für die Ortssuche lädt die App einmalig das Ortsverzeichnis (17 MB, danach ohne Netz).", color = Muted, fontSize = 13.sp)
+                Text("Für die Ortssuche lädt die App einmalig das Ortsverzeichnis (17 MB, danach ohne Netz). Fahrzeuge (Militärflugzeuge, Schiffe) findest du schon jetzt, wenn die Ebene an ist.", color = Muted, fontSize = 13.sp, modifier = Modifier.padding(top = 10.dp))
                 Spacer(Modifier.height(10.dp))
                 if (progress >= 0) androidx.compose.material3.LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
                 else Button(onClick = {
@@ -866,21 +1041,25 @@ private fun SearchSheet(model: AppModel, close: () -> Unit) {
                     }
                 }) { Text("Ortsverzeichnis laden") }
                 if (error.isNotBlank()) Text("Fehler: $error", color = Color(0xFFFBBF24), fontSize = 12.sp)
-            } else {
-                androidx.compose.material3.OutlinedTextField(value = text, onValueChange = { text = it; hits = if (it.length >= 2) PlaceSearch.search(it) else emptyList() },
-                    modifier = Modifier.fillMaxWidth(), singleLine = true, placeholder = { Text("Stadt, Ort, Land …") })
-                LazyColumn(Modifier.fillMaxWidth().height(320.dp).padding(top = 8.dp)) {
-                    items(hits, key = { it.id }) { h ->
-                        Column(Modifier.fillMaxWidth().clickable {
-                            model.selected = Ev("place", "place", h.name, listOf(h.kind, h.region, h.country).filter { it.isNotBlank() }.joinToString(" · ") + if (h.population > 0) " · ${"%,d".format(h.population)} Einw." else "",
-                                h.lat, h.lon, 1, 0, "Ortsverzeichnis (GeoNames)")
-                            close()
-                        }.padding(vertical = 10.dp)) {
-                            Text(h.name, fontSize = 16.sp)
-                            Text(listOf(h.kind, h.region, h.country).filter { it.isNotBlank() }.joinToString(" · "), color = Muted, fontSize = 12.sp)
-                        }
-                        HorizontalDivider(color = Line)
+            }
+            LazyColumn(Modifier.fillMaxWidth().height(320.dp).padding(top = 8.dp)) {
+                items(cars, key = { "car-" + it.id }) { e ->
+                    Column(Modifier.fillMaxWidth().clickable { model.selected = e; close() }.padding(vertical = 10.dp)) {
+                        Text(e.title, fontSize = 16.sp)
+                        Text((if (e.layer == "ships") "Schiff · " else "Flugzeug · ") + e.text, color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
+                    HorizontalDivider(color = Line)
+                }
+                items(hits, key = { it.id }) { h ->
+                    Column(Modifier.fillMaxWidth().clickable {
+                        model.selected = Ev("place", "place", h.name, listOf(h.kind, h.region, h.country).filter { it.isNotBlank() }.joinToString(" · ") + if (h.population > 0) " · ${"%,d".format(h.population)} Einw." else "",
+                            h.lat, h.lon, 1, 0, "Ortsverzeichnis (GeoNames)")
+                        close()
+                    }.padding(vertical = 10.dp)) {
+                        Text(h.name, fontSize = 16.sp)
+                        Text(listOf(h.kind, h.region, h.country).filter { it.isNotBlank() }.joinToString(" · "), color = Muted, fontSize = 12.sp)
+                    }
+                    HorizontalDivider(color = Line)
                 }
             }
         }

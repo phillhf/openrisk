@@ -47,7 +47,7 @@ android {
 
 // Länderumrisse (tools/fetch_assets.py) sind die Grundkarte der App
 val syncAssets by tasks.registering(Sync::class) {
-    from(rootProject.file("../data/geo")) { include("countries.geojson") }
+    from(rootProject.file("../data/geo")) { include("countries.geojson", "gazetteer.json") }
     into(layout.buildDirectory.dir("generated/assets"))
 }
 tasks.named("preBuild") { dependsOn(syncAssets) }

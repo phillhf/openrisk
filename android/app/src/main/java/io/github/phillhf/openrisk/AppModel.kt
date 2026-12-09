@@ -60,13 +60,38 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     var hours by mutableIntStateOf(prefs.getInt("hours", 0))
     var minSev by mutableIntStateOf(prefs.getInt("minSev", 1))
     fun setFilter(h: Int, s: Int) { hours = h; minSev = s; prefs.edit().putInt("hours", h).putInt("minSev", s).apply() }
-    fun passes(e: Ev): Boolean = e.sev >= minSev && (hours <= 0 || e.time <= 0 || e.time >= System.currentTimeMillis() / 1000 - hours * 3600L)
+    /** Rückblick: null = jetzt, sonst der Zeitpunkt (Sekunden), zu dem die Lage angezeigt wird. */
+    var at by mutableStateOf<Long?>(null)
+    var playing by mutableStateOf(false)
+    fun setBack(hoursAgo: Double) {
+        at = if (hoursAgo <= 0.0) null else System.currentTimeMillis() / 1000 - (hoursAgo * 3600).toLong()
+        scheduleRisk()
+    }
+    fun play() {
+        if (playing) { playing = false; return }
+        playing = true
+        viewModelScope.launch {
+            var h = 24.0
+            while (playing && h > 0) { setBack(h); h -= 0.5; kotlinx.coroutines.delay(600) }
+            playing = false; setBack(0.0)
+        }
+    }
+    fun passes(e: Ev): Boolean {
+        if (e.sev < minSev) return false
+        val a = at
+        if (a == null) return !e.gone && (hours <= 0 || e.time <= 0 || e.time >= System.currentTimeMillis() / 1000 - hours * 3600L)
+        val win = (if (hours > 0) hours else 24) * 3600L
+        return e.time in (a - win + 1)..a
+    }
 
     // Länder-Risiko, Länderinfo, Wetterpunkt, Lagebericht
     var risk by mutableStateOf<List<Risk>>(emptyList())
     var riskRev by mutableIntStateOf(0)
     var countryIso by mutableStateOf<String?>(null)
     var weatherAt by mutableStateOf<DoubleArray?>(null)
+    var placeName by mutableStateOf("")
+    var historyOf by mutableStateOf<Ev?>(null)
+    var rewindOpen by mutableStateOf(false)
     var briefOpen by mutableStateOf(false)
     var briefText by mutableStateOf(prefs.getString("brief_text", "") ?: "")
     var briefTime by mutableStateOf(prefs.getLong("brief_time", 0))
@@ -76,7 +101,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     fun scheduleRisk() {
         val snap = HashMap(events)
         viewModelScope.launch(Dispatchers.IO) {
-            val r = try { RiskIndex.compute(snap, System.currentTimeMillis() / 1000) } catch (e: Exception) { return@launch }
+            val r = try { RiskIndex.compute(snap, at ?: (System.currentTimeMillis() / 1000), at != null) } catch (e: Exception) { return@launch }
             withContext(Dispatchers.Main) { risk = r; riskRev++ }
         }
     }
@@ -143,10 +168,10 @@ class AppModel(app: Application) : AndroidViewModel(app) {
             if (l.fetch == null) continue
             val f = File(dir, "${l.id}.json")
             if (f.exists()) try {
-                if (l.onList) events[l.id] = eventsOf(l.id, f.readText())
+                if (l.onList || l.id in Catalog.keep) events[l.id] = eventsOf(l.id, f.readText())
                 rev[l.id] = 1
                 val old = prefs.getInt("count_${l.id}", 0)
-                status[l.id] = Status("ok", "", f.lastModified() / 1000, if (l.onList) events[l.id]!!.size else old)
+                status[l.id] = Status("ok", "", f.lastModified() / 1000, if (events[l.id] != null) events[l.id]!!.size else old)
             } catch (e: Exception) { f.delete() }
         }
         refresh(force = false)
@@ -174,12 +199,14 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         if (fresh && !(force && l.ttlMin < 1440)) return@withContext
         status[l.id] = Status("loading", "", old?.time ?: 0, old?.count ?: 0)
         try {
-            val out = fetch()
+            var out = fetch()
+            if (l.onList && l.render == Render.CIRCLE) out = withArchive(l, out)
             if (out.json != null) File(dir, "${l.id}.json").writeText(out.json)
+            if (l.id == "aircraft" || l.id == "ships") Tracks.record(out.list)
             prefs.edit().putInt("count_${l.id}", out.count).apply()
             withContext(Dispatchers.Main) {
                 rev[l.id] = (rev[l.id] ?: 0) + 1
-                if (l.onList) events[l.id] = out.list
+                if (l.onList || l.id in Catalog.keep) events[l.id] = out.list
                 status[l.id] = Status("ok", "", System.currentTimeMillis() / 1000, out.count)
                 if (visible["risk"] == true && l.id in RiskIndex.sources) scheduleRisk()
             }
@@ -188,6 +215,17 @@ class AppModel(app: Application) : AndroidViewModel(app) {
                 status[l.id] = Status("error", e.message ?: e.javaClass.simpleName, old?.time ?: 0, old?.count ?: 0)
             }
         }
+    }
+
+    /** Archiv für den Rückblick: Meldungen, die der Dienst nicht mehr liefert, bleiben bis zu 14 Tage (als „gone“) in der Datei. */
+    private fun withArchive(l: Layer, out: Out): Out {
+        val now = System.currentTimeMillis() / 1000
+        val fresh = out.list.map { it.copy(gone = false) }
+        val ids = fresh.mapTo(HashSet()) { it.id }
+        val old = try { eventsOf(l.id, file(l.id).readText()) } catch (e: Exception) { emptyList() }
+        val gone = old.filter { it.id !in ids && it.time > now - 14 * 86400L }.take(3000).map { it.copy(gone = true) }
+        val all = fresh + gone
+        return Out(collection(all), out.count, all)
     }
 
     /** Sichtbare Ebenen gleichzeitig abrufen; jede meldet sich einzeln, keine wartet auf eine langsame. */

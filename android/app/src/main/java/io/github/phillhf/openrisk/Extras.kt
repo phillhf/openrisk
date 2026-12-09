@@ -48,7 +48,7 @@ object CountryGeo {
 
     private val polysOf = HashMap<String, List<List<DoubleArray>>>()
 
-    private fun inside(rings: List<DoubleArray>, x: Double, y: Double): Boolean {
+    fun inside(rings: List<DoubleArray>, x: Double, y: Double): Boolean {
         var c = false
         for (r in rings) {
             var j = r.size - 2; var i = 0
@@ -88,11 +88,13 @@ object RiskIndex {
     val sources = listOf("quakes", "gdacs", "eonet", "nina", "dwd", "conflicts", "news", "outages")
     private val weight = mapOf(1 to 1.0, 2 to 3.0, 3 to 8.0, 4 to 20.0)
 
-    fun compute(events: Map<String, List<Ev>>, now: Long): List<Risk> {
+    fun compute(events: Map<String, List<Ev>>, now: Long, back: Boolean = false): List<Risk> {
         val raw = HashMap<String, Double>(); val counts = HashMap<String, Int>(); val top = HashMap<String, Int>()
         val seen = HashSet<String>()
         for (layer in sources) for (e in events[layer].orEmpty()) {
             val w = weight[e.sev] ?: continue
+            if (!back && e.gone) continue
+            if (back && e.time > now) continue
             val iso = CountryGeo.iso(e.lat, e.lon) ?: continue
             // regionale Warnungen (DWD, NINA) zählen je Land und Art nur einmal
             if (layer == "dwd" || layer == "nina") { if (!seen.add("$iso|$layer|${e.title}")) continue }
@@ -195,14 +197,14 @@ object Brief {
         val sb = StringBuilder("Stand: ${java.text.SimpleDateFormat("dd.MM. HH:mm", java.util.Locale.GERMANY).apply { timeZone = java.util.TimeZone.getTimeZone("UTC") }.format(java.util.Date(now * 1000))} UTC\n\n")
         sb.append("Meldungen der letzten 24 Stunden (Stufe, Art, Titel, Ort):\n")
         val label = Catalog.layers.associate { it.id to it.label }
-        val rows = events.filterKeys { it != "conflicts" }.flatMap { (layer, list) -> list.map { layer to it } }
-            .filter { it.second.sev > 0 && (it.second.time <= 0 || now - it.second.time <= 86400) }
+        val rows = events.filterKeys { it != "conflicts" && Catalog.layers.firstOrNull { l -> l.id == it }?.onList == true }.flatMap { (layer, list) -> list.map { layer to it } }
+            .filter { !it.second.gone && it.second.sev > 0 && (it.second.time <= 0 || now - it.second.time <= 86400) }
             .sortedWith(compareByDescending<Pair<String, Ev>> { it.second.sev }.thenByDescending { it.second.time }).take(45)
         for ((layer, e) in rows) {
             val where = CountryGeo.iso(e.lat, e.lon)?.let { CountryGeo.name(it) }
             sb.append("- [${sev[e.sev.coerceIn(0, 4)]}] ${label[layer] ?: layer}: ${e.title}").append(if (where != null) " ($where)" else "").append('\n')
         }
-        val conflicts = events["conflicts"].orEmpty().filter { it.time <= 0 || now - it.time <= 2 * 86400 }
+        val conflicts = events["conflicts"].orEmpty().filter { !it.gone && (it.time <= 0 || now - it.time <= 2 * 86400) }
         if (conflicts.isNotEmpty()) {
             sb.append("\nKonfliktereignisse der letzten 48 Stunden (automatisch erkannt, je Land):\n")
             conflicts.groupBy { CountryGeo.iso(it.lat, it.lon) ?: "?" }.entries.sortedByDescending { it.value.size }.take(15).forEach { (iso, list) ->
@@ -257,5 +259,191 @@ object Brief {
         t = t.replace(Regex("\\*\\*(.+?)\\*\\*"), "$1").replace(Regex("(?m)^#+\\s*"), "").trim()
         if (t.isEmpty()) throw IllegalStateException("Das Modell hat keinen Text geliefert")
         return t
+    }
+}
+
+/** Verlaufskurven: DWD-Station (Bright Sky), BfS-Sonde, Punkt (Open-Meteo, mit Vorhersage). */
+object History {
+    class Series(val points: List<Pair<Long, Double>>, val unit: String, val title: String, val source: String)
+
+    fun station(lat: Double, lon: Double): Series {
+        val today = java.time.LocalDate.now(ZoneOffsetUtc)
+        val a = JSONObject(Http.get("https://api.brightsky.dev/weather?lat=$lat&lon=$lon&date=${today.minusDays(3)}&last_date=$today", 30_000)).getJSONArray("weather")
+        val pts = (0 until a.length()).mapNotNull { i ->
+            val o = a.getJSONObject(i)
+            if (o.isNull("temperature")) null else java.time.OffsetDateTime.parse(o.getString("timestamp")).toEpochSecond() to o.getDouble("temperature")
+        }
+        return Series(pts, "°C", "Temperatur, letzte Tage", "DWD über Bright Sky")
+    }
+
+    fun radiation(id: String): Series {
+        val url = "https://www.imis.bfs.de/ogc/opendata/ows?service=WFS&version=1.1.0&request=GetFeature&typeName=opendata:odlinfo_timeseries_odl_1h&outputFormat=application/json" +
+            "&maxFeatures=168&sortBy=end_measure+D&propertyName=id,end_measure,value&CQL_FILTER=" + java.net.URLEncoder.encode("id='$id'", "UTF-8")
+        val a = JSONObject(Http.get(url, 60_000)).getJSONArray("features")
+        val pts = (0 until a.length()).mapNotNull { i ->
+            val p = a.getJSONObject(i).getJSONObject("properties")
+            if (p.isNull("value")) null else java.time.Instant.parse(p.getString("end_measure")).epochSecond to p.getDouble("value")
+        }.reversed()
+        return Series(pts, "µSv/h", "Ortsdosisleistung, letzte 7 Tage", "BfS (ODL-Messnetz)")
+    }
+
+    fun point(lat: Double, lon: Double): Series {
+        val o = JSONObject(Http.get("https://api.open-meteo.com/v1/forecast?latitude=$lat&longitude=$lon&hourly=temperature_2m&past_days=3&forecast_days=2&timezone=UTC", 30_000)).getJSONObject("hourly")
+        val t = o.getJSONArray("time"); val v = o.getJSONArray("temperature_2m")
+        val pts = (0 until t.length()).mapNotNull { i -> if (v.isNull(i)) null else java.time.LocalDateTime.parse(t.getString(i)).toEpochSecond(ZoneOffsetUtc) to v.getDouble(i) }
+        return Series(pts, "°C", "Temperatur: 3 Tage zurück, 2 Tage voraus", "Open-Meteo")
+    }
+}
+
+val ZoneOffsetUtc: java.time.ZoneOffset = java.time.ZoneOffset.UTC
+
+/** Bewegungsspuren von Flugzeugen und Schiffen: die App merkt sich die Positionen der letzten 12 Stunden. */
+object Tracks {
+    private val map = HashMap<String, ArrayList<DoubleArray>>()
+    private var loaded = false
+    private var lastSave = 0L
+    private fun file() = File(App.dir, "cache/tracks.json")
+
+    @Synchronized private fun ensure() {
+        if (loaded) return
+        loaded = true
+        try {
+            val o = JSONObject(file().readText())
+            for (k in o.keys()) { val a = o.getJSONArray(k); map[k] = ArrayList((0 until a.length()).map { val p = a.getJSONArray(it); doubleArrayOf(p.getDouble(0), p.getDouble(1), p.getDouble(2)) }) }
+        } catch (e: Exception) { }
+    }
+
+    @Synchronized fun record(list: List<Ev>) {
+        ensure()
+        val now = System.currentTimeMillis() / 1000
+        for (e in list) {
+            val a = map.getOrPut(e.id) { ArrayList() }
+            val last = a.lastOrNull()
+            if (last == null || (now - last[0] >= 60 && (Math.abs(e.lat - last[1]) > 0.001 || Math.abs(e.lon - last[2]) > 0.001))) a += doubleArrayOf(now.toDouble(), e.lat, e.lon)
+        }
+        val it = map.entries.iterator()
+        while (it.hasNext()) { val a = it.next().value; a.removeAll { now - it[0] > 12 * 3600 }; if (a.isEmpty()) it.remove() }
+        if (now - lastSave > 180) {
+            lastSave = now
+            try {
+                val sb = StringBuilder("{")
+                var first = true
+                for ((k, a) in map) { if (a.size < 2) continue; if (!first) sb.append(','); first = false
+                    sb.append(JSONObject.quote(k)).append(":[").append(a.joinToString(",") { "[${it[0].toLong()},${it[1]},${it[2]}]" }).append(']') }
+                file().writeText(sb.append('}').toString())
+            } catch (e: Exception) { }
+        }
+    }
+
+    @Synchronized fun get(id: String): List<DoubleArray> { ensure(); return map[id]?.toList() ?: emptyList() }
+
+    fun geojson(id: String): String {
+        val a = get(id)
+        if (a.size < 2) return "{\"type\":\"FeatureCollection\",\"features\":[]}"
+        return "{\"type\":\"FeatureCollection\",\"features\":[{\"type\":\"Feature\",\"properties\":{},\"geometry\":{\"type\":\"LineString\",\"coordinates\":[" +
+            a.joinToString(",") { "[${it[2]},${it[1]}]" } + "]}}]}"
+    }
+}
+
+/** Höhenlinien aus Höhenkacheln (Terrarium-Kodierung, AWS Open Data) für den sichtbaren Kartenausschnitt. */
+object Contours {
+    private const val URL = "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/%d/%d/%d.png"
+    private val tiles = object : LinkedHashMap<String, FloatArray>(64, .75f, true) { override fun removeEldestEntry(e: MutableMap.MutableEntry<String, FloatArray>) = size > 40 }
+
+    private fun tile(z: Int, x: Int, y: Int): FloatArray? = synchronized(tiles) { tiles["$z/$x/$y"] } ?: try {
+        Http.client.newCall(okhttp3.Request.Builder().url(URL.format(z, x, y)).build()).execute().use { r ->
+            if (r.code != 200) return null
+            val bmp = android.graphics.BitmapFactory.decodeStream(r.body!!.byteStream()) ?: return null
+            val px = IntArray(256 * 256); bmp.getPixels(px, 0, 256, 0, 0, 256, 256)
+            FloatArray(256 * 256) { i -> val c = px[i]; ((c shr 16 and 255) * 256 + (c shr 8 and 255) + (c and 255) / 256f) - 32768f }
+        }.also { synchronized(tiles) { tiles["$z/$x/$y"] = it } }
+    } catch (e: Exception) { null }
+
+    private fun tx(lon: Double, z: Int) = Math.floor((lon + 180) / 360 * (1 shl z)).toInt()
+    private fun ty(lat: Double, z: Int): Int { val r = Math.toRadians(lat); return Math.floor((1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2 * (1 shl z)).toInt() }
+    private fun lonOf(x: Double, z: Int) = x / (1 shl z) * 360 - 180
+    private fun latOf(y: Double, z: Int) = Math.toDegrees(Math.atan(Math.sinh(Math.PI * (1 - 2 * y / (1 shl z)))))
+
+    fun build(south: Double, west: Double, north: Double, east: Double, zoom: Double): String? {
+        if (zoom < 9) return null
+        var z = Math.round(zoom).toInt().coerceIn(9, 12)
+        var x0 = tx(west, z); var x1 = tx(east, z); var y0 = ty(north, z); var y1 = ty(south, z)
+        while ((x1 - x0 + 1) * (y1 - y0 + 1) > 12 && z > 9) { z--; x0 = tx(west, z); x1 = tx(east, z); y0 = ty(north, z); y1 = ty(south, z) }
+        if ((x1 - x0 + 1) * (y1 - y0 + 1) > 16) return null
+        var step = when { z <= 9 -> 200; z == 10 -> 100; z == 11 -> 50; else -> 20 }
+        while (true) {
+            val feats = ArrayList<String>()
+            var segs = 0
+            for (ty in y0..y1) for (tx in x0..x1) {
+                val g = tile(z, tx, ty) ?: continue
+                var min = Float.MAX_VALUE; var max = -Float.MAX_VALUE
+                for (v in g) { if (v < min) min = v; if (v > max) max = v }
+                var level = Math.ceil(min / step.toDouble()).toInt() * step
+                while (level <= max) {
+                    val lv = level.toFloat(); val idx = level % (step * 5) == 0
+                    val line = StringBuilder(); var n = 0
+                    var j = 0
+                    while (j < 255) {
+                        var i = 0
+                        while (i < 255) {
+                            val i2 = minOf(i + 2, 255); val j2 = minOf(j + 2, 255)
+                            val tl = g[j * 256 + i]; val tr = g[j * 256 + i2]; val br = g[j2 * 256 + i2]; val bl = g[j2 * 256 + i]
+                            val c = (if (tl >= lv) 8 else 0) or (if (tr >= lv) 4 else 0) or (if (br >= lv) 2 else 0) or (if (bl >= lv) 1 else 0)
+                            if (c != 0 && c != 15) {
+                                fun lerp(a: Float, b: Float) = if (b == a) .5 else ((lv - a) / (b - a)).toDouble().coerceIn(0.0, 1.0)
+                                val top = doubleArrayOf(i + 2 * lerp(tl, tr), j.toDouble()); val bottom = doubleArrayOf(i + 2 * lerp(bl, br), j2.toDouble())
+                                val left = doubleArrayOf(i.toDouble(), j + 2 * lerp(tl, bl)); val right = doubleArrayOf(i2.toDouble(), j + 2 * lerp(tr, br))
+                                val pairs = when (c) {
+                                    1, 14 -> listOf(left to bottom); 2, 13 -> listOf(bottom to right); 3, 12 -> listOf(left to right); 4, 11 -> listOf(top to right)
+                                    5 -> listOf(left to top, bottom to right); 6, 9 -> listOf(top to bottom); 7, 8 -> listOf(left to top); else -> listOf(top to right, left to bottom)
+                                }
+                                for ((p, q) in pairs) {
+                                    if (n++ > 0) line.append(',')
+                                    val ax = lonOf(tx + p[0] / 256, z); val ay = latOf(ty + p[1] / 256, z)
+                                    line.append(String.format(java.util.Locale.US, "[[%.5f,%.5f],[%.5f,%.5f]]", ax, ay, lonOf(tx + q[0] / 256, z), latOf(ty + q[1] / 256, z)))
+                                    if (idx && n % 60 == 1) feats += String.format(java.util.Locale.US, "{\"type\":\"Feature\",\"properties\":{\"ele\":\"%d\"},\"geometry\":{\"type\":\"Point\",\"coordinates\":[%.5f,%.5f]}}", level, ax, ay)
+                                }
+                                segs += pairs.size
+                            }
+                            i += 2
+                        }
+                        j += 2
+                    }
+                    if (n > 0) feats += "{\"type\":\"Feature\",\"properties\":{\"ele\":$level,\"idx\":${if (idx) 1 else 0}},\"geometry\":{\"type\":\"MultiLineString\",\"coordinates\":[$line]}}"
+                    level += step
+                }
+            }
+            if (segs > 90_000 && step < 400) { step *= 2; continue }
+            return "{\"type\":\"FeatureCollection\",\"features\":[" + feats.joinToString(",") + "]}"
+        }
+    }
+}
+
+fun distKm(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
+    val dLat = Math.toRadians(lat2 - lat1); val dLon = Math.toRadians(lon2 - lon1)
+    val a = Math.sin(dLat / 2).let { it * it } + Math.cos(Math.toRadians(lat1)) * Math.cos(Math.toRadians(lat2)) * Math.sin(dLon / 2).let { it * it }
+    return 6371.0 * 2 * Math.asin(Math.sqrt(a))
+}
+
+/** Radon-Wert (BfS) des Landkreises an einem Punkt – nur in Deutschland. */
+object Radon {
+    fun at(lat: Double, lon: Double): Pair<String, Int>? {
+        val f = Static.file("radon")
+        val feats = JSONObject(f.readText()).getJSONArray("features")
+        for (i in 0 until feats.length()) {
+            val ft = feats.getJSONObject(i)
+            val g = ft.optJSONObject("geometry") ?: continue
+            val c = g.getJSONArray("coordinates")
+            val polys = if (g.getString("type") == "Polygon") listOf(c) else (0 until c.length()).map { c.getJSONArray(it) }
+            for (poly in polys) {
+                val rings = (0 until poly.length()).map { r -> val ring = poly.getJSONArray(r); DoubleArray(ring.length() * 2).also { a -> for (k in 0 until ring.length()) { val pt = ring.getJSONArray(k); a[2 * k] = pt.getDouble(0); a[2 * k + 1] = pt.getDouble(1) } } }
+                val outer = rings[0]
+                var x0 = 999.0; var x1 = -999.0; var y0 = 999.0; var y1 = -999.0
+                var k = 0; while (k < outer.size) { x0 = minOf(x0, outer[k]); x1 = maxOf(x1, outer[k]); y0 = minOf(y0, outer[k + 1]); y1 = maxOf(y1, outer[k + 1]); k += 2 }
+                if (lon < x0 || lon > x1 || lat < y0 || lat > y1) continue
+                if (CountryGeo.inside(rings, lon, lat)) { val p = ft.getJSONObject("properties"); return p.optString("name") to p.optInt("bq") }
+            }
+        }
+        return null
     }
 }
