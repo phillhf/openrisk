@@ -759,8 +759,8 @@ private fun placeLabel(map: MapLibreMap, ll: LatLng): String {
 }
 
 private fun withDem(o: org.json.JSONObject): org.json.JSONObject {
-    o.getJSONObject("sources").put("src-dem", org.json.JSONObject().put("type", "raster-dem").put("tiles", org.json.JSONArray().put("https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png"))
-        .put("tileSize", 256).put("maxzoom", 15).put("encoding", "terrarium"))
+    o.getJSONObject("sources").put("src-dem", org.json.JSONObject().put("type", "raster-dem").put("tiles", org.json.JSONArray().put("http://127.0.0.1:${Dem.port}/{z}/{x}/{y}.png"))
+        .put("tileSize", 256).put("maxzoom", Dem.MAX_Z).put("encoding", "terrarium"))
     return o
 }
 

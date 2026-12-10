@@ -788,7 +788,7 @@ object Catalog {
             describe = { Triple(it.optString("name").ifBlank { "Militäranlage" }, nameType(it, "type"), 1) }, fetch = { Sources.bases(false) }),
         Layer("barracks", "Kasernen", c(0xFFA8A29E), "Militär", Render.CIRCLE, defaultOn = false, small = true, cluster = true, ttlMin = 60 * 24 * 30,
             describe = { Triple(it.optString("name").ifBlank { "Kaserne" }, nameType(it, "operator"), 1) }, fetch = { Sources.bases(true) }),
-        Layer("terrain", "Gelände (Schummerung, Höhenlinien; braucht Netz)", c(0xFFB08850), "Karte & Gelände", Render.TERRAIN, defaultOn = false),
+        Layer("terrain", "Gelände (Schummerung, Höhenlinien; offline in geladenen Gebieten)", c(0xFFB08850), "Karte & Gelände", Render.TERRAIN, defaultOn = false),
         // ---- Infrastruktur
         Layer("nuclear", "Kernkraftwerke", c(0xFFFACC15), "Infrastruktur", Render.CIRCLE, defaultOn = false, ttlMin = 60 * 24 * 30,
             describe = { Triple(it.optString("name"), listOf(it.optString("country"), "${it.optInt("reactors")} Reaktoren", "${it.optInt("active")} aktiv", if (it.optInt("mw") > 0) "${it.optInt("mw")} MW" else "").filter { s -> s.isNotBlank() }.joinToString(" · "), if (it.optInt("active") > 0) 2 else 1) },

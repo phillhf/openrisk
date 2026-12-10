@@ -351,12 +351,11 @@ object Contours {
     private val tiles = object : LinkedHashMap<String, FloatArray>(64, .75f, true) { override fun removeEldestEntry(e: MutableMap.MutableEntry<String, FloatArray>) = size > 40 }
 
     private fun tile(z: Int, x: Int, y: Int): FloatArray? = synchronized(tiles) { tiles["$z/$x/$y"] } ?: try {
-        Http.client.newCall(okhttp3.Request.Builder().url(URL.format(z, x, y)).build()).execute().use { r ->
-            if (r.code != 200) return null
-            val bmp = android.graphics.BitmapFactory.decodeStream(r.body!!.byteStream()) ?: return null
-            val px = IntArray(256 * 256); bmp.getPixels(px, 0, 256, 0, 0, 256, 256)
-            FloatArray(256 * 256) { i -> val c = px[i]; ((c shr 16 and 255) * 256 + (c shr 8 and 255) + (c and 255) / 256f) - 32768f }
-        }.also { synchronized(tiles) { tiles["$z/$x/$y"] = it } }
+        val bytes = Dem.tile(z, x, y) ?: return null
+        val bmp = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
+        val px = IntArray(256 * 256); bmp.getPixels(px, 0, 256, 0, 0, 256, 256)
+        FloatArray(256 * 256) { i -> val c = px[i]; ((c shr 16 and 255) * 256 + (c shr 8 and 255) + (c and 255) / 256f) - 32768f }
+            .also { synchronized(tiles) { tiles["$z/$x/$y"] = it } }
     } catch (e: Exception) { null }
 
     private fun tx(lon: Double, z: Int) = Math.floor((lon + 180) / 360 * (1 shl z)).toInt()
@@ -366,9 +365,11 @@ object Contours {
 
     fun build(south: Double, west: Double, north: Double, east: Double, zoom: Double): String? {
         if (zoom < 9) return null
-        var z = Math.round(zoom).toInt().coerceIn(9, 12)
+        var z = Math.round(zoom).toInt().coerceIn(9, Dem.MAX_Z)
         var x0 = tx(west, z); var x1 = tx(east, z); var y0 = ty(north, z); var y1 = ty(south, z)
         while ((x1 - x0 + 1) * (y1 - y0 + 1) > 12 && z > 9) { z--; x0 = tx(west, z); x1 = tx(east, z); y0 = ty(north, z); y1 = ty(south, z) }
+        // keine Kachel in dieser Stufe (offline, außerhalb geladener Gebiete): gröbere Stufe nehmen
+        while (z > 9 && tile(z, (x0 + x1) / 2, (y0 + y1) / 2) == null) { z--; x0 = tx(west, z); x1 = tx(east, z); y0 = ty(north, z); y1 = ty(south, z) }
         if ((x1 - x0 + 1) * (y1 - y0 + 1) > 16) return null
         var step = when { z <= 9 -> 200; z == 10 -> 100; z == 11 -> 50; else -> 20 }
         while (true) {

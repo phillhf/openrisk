@@ -156,9 +156,11 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     }
 
     var testCam: DoubleArray? = null
+    private val demFailed = HashSet<String>()
 
     init {
         App.dir = app.filesDir; App.ctx = app.applicationContext; App.prefs = prefs
+        Dem.start(app.filesDir)
         // seit 2026.12.9.2 gibt es Militärbasen und Kasernen getrennt: alte gemeinsame Datei verwerfen
         if (!prefs.getBoolean("mig_bases", false)) {
             File(dir, "bases.json").delete(); File(dir, "bases-all.json").delete(); prefs.edit().putBoolean("mig_bases", true).remove("count_bases").apply()
@@ -176,6 +178,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         }
         refresh(force = false)
         loadWorld()
+        ensureDem()
         if (visible["risk"] == true) scheduleRisk()
     }
 
@@ -251,7 +254,23 @@ class AppModel(app: Application) : AndroidViewModel(app) {
             } finally {
                 mapProgress = -1f; mapBusy = ""; mapStep = ""
             }
+            ensureDem()
         }
+    }
+
+    // ---------------------------------------------------------------- Gelände offline
+    private fun demWork(key: String) {
+        val tiles = if (key.startsWith("DE-")) Dem.plan(polygons("DEU"), Dem.packBounds(stateFile(key))) else Dem.plan(polygons(key), null)
+        Dem.fetchAll(tiles) { d, t -> if (t > 0) { mapProgress = d.toFloat() / t; mapStep = "Gelände: $d von $t Kacheln" } }
+        prefs.edit().putBoolean("dem_$key", true).apply()
+    }
+
+    /** Geladene Gebiete ohne Höhenkacheln (früherer Stand der App) bekommen sie nachträglich, eines nach dem anderen. */
+    fun ensureDem() {
+        if (mapProgress >= 0) return
+        val key = (states + countries).firstOrNull { !prefs.getBoolean("dem_$it", false) && it !in demFailed } ?: return
+        val name = STATES.firstOrNull { it.first == key }?.second ?: allCountries.firstOrNull { it.first == key }?.second ?: key
+        job("Gelände $name", { try { demWork(key) } catch (e: Exception) { demFailed += key; throw e } }) { }
     }
 
     private fun report(done: Long, total: Long) {
@@ -270,19 +289,25 @@ class AppModel(app: Application) : AndroidViewModel(app) {
 
     fun toggleState(code: String) {
         if (mapProgress >= 0) return
-        if (code in states) { stateFile(code).delete(); states = states - code; mapVersion++; return }
+        if (code in states) { stateFile(code).delete(); states = states - code; prefs.edit().remove("dem_$code").apply(); mapVersion++; return }
         val name = STATES.first { it.first == code }.second
-        job(name, { Http.downloadParts(Static.BASE, stateFile(code)) { d, t -> report(d, t) } }) { states = states + code }
+        job(name, {
+            Http.downloadParts(Static.BASE, stateFile(code)) { d, t -> report(d, t) }
+            try { demWork(code) } catch (e: Exception) { mapError = "Karte geladen, Gelände unvollständig: ${e.message}" }
+        }) { states = states + code }
     }
 
     fun addCountry(iso: String) {
         if (iso in countries) return
         val name = allCountries.firstOrNull { it.first == iso }?.second ?: iso
-        job(name, { MapExtract.extract(Http.client, polygons(iso), countryFile(iso), say = { mapStep = it }) { d, t -> report(d, t) } }) { countries = countries + iso }
+        job(name, {
+            MapExtract.extract(Http.client, polygons(iso), countryFile(iso), say = { mapStep = it }) { d, t -> report(d, t) }
+            try { demWork(iso) } catch (e: Exception) { mapError = "Karte geladen, Gelände unvollständig: ${e.message}" }
+        }) { countries = countries + iso }
     }
 
     fun removeCountry(iso: String) {
         if (mapProgress >= 0) return
-        countryFile(iso).delete(); countries = countries - iso; mapVersion++
+        countryFile(iso).delete(); countries = countries - iso; prefs.edit().remove("dem_$iso").apply(); mapVersion++
     }
 }
