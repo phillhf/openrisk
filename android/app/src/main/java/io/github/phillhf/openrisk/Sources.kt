@@ -199,6 +199,8 @@ private fun utc(text: String?): Long = try {
     else LocalDateTime.parse(text).toEpochSecond(ZoneOffset.UTC)
 } catch (e: Exception) { 0 }
 
+private fun titleCase(s: String) = s.lowercase().split(' ').joinToString(" ") { w -> if (w in setOf("mit", "und", "oder", "vor", "bei", "von")) w else w.replaceFirstChar { it.uppercase() } }
+
 private fun esc(s: String) = JSONObject.quote(s)
 
 /** GeoJSON-Sammlung aus Ereignissen (jedes Objekt trägt alles, was zum Antippen gebraucht wird). */
@@ -405,7 +407,7 @@ object Sources {
             val w = best ?: continue
             val until = w.optLong("end", 0).let { if (it > 0) java.text.SimpleDateFormat("dd.MM. HH:mm", java.util.Locale.GERMANY).format(java.util.Date(it)) else "auf Weiteres" }
             val props = JSONObject().put("id", "dwd:" + p.getString("id")).put("sev", bestSev).put("c", colors[bestSev])
-                .put("t", w.optString("event").lowercase().replaceFirstChar { it.uppercase() } + " – " + p.optString("name"))
+                .put("t", titleCase(w.optString("event")) + " – " + p.optString("name"))
                 .put("x", w.optString("description").trim() + " Gültig bis $until.").put("s", "DWD").put("tm", w.optLong("start") / 1000)
                 .put("u", "https://www.dwd.de/DE/wetter/warnungen/warnWetter_node.html").put("lat", p.optDouble("lat")).put("lon", p.optDouble("lon"))
             if (n++ > 0) features.append(',')

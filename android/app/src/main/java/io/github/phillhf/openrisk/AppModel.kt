@@ -1,6 +1,7 @@
 package io.github.phillhf.openrisk
 
 import android.app.Application
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -76,13 +77,16 @@ class AppModel(app: Application) : AndroidViewModel(app) {
             playing = false; setBack(0.0)
         }
     }
-    fun passes(e: Ev): Boolean {
-        if (e.sev < minSev) return false
+    private fun inTime(e: Ev): Boolean {
         val a = at
         if (a == null) return !e.gone && (hours <= 0 || e.time <= 0 || e.time >= System.currentTimeMillis() / 1000 - hours * 3600L)
         val win = (if (hours > 0) hours else 24) * 3600L
         return e.time in (a - win + 1)..a
     }
+
+    /** Meldungen der sichtbaren Listen-Ebenen im gewählten Zeitraum; wird nur neu berechnet, wenn sich etwas davon ändert. */
+    val timed by derivedStateOf { Catalog.layers.filter { it.onList && visible[it.id] == true }.flatMap { events[it.id].orEmpty() }.filter { inTime(it) } }
+    val list by derivedStateOf { val min = minSev; timed.filter { it.sev >= min }.sortedWith(compareByDescending<Ev> { it.sev }.thenByDescending { it.time }) }
 
     // Länder-Risiko, Länderinfo, Wetterpunkt, Lagebericht
     var risk by mutableStateOf<List<Risk>>(emptyList())
@@ -98,9 +102,12 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     var briefBusy by mutableStateOf(false)
     var briefError by mutableStateOf("")
 
+    private var riskJob: kotlinx.coroutines.Job? = null
     fun scheduleRisk() {
+        if (visible["risk"] != true) return
+        riskJob?.cancel()
         val snap = HashMap(events)
-        viewModelScope.launch(Dispatchers.IO) {
+        riskJob = viewModelScope.launch(Dispatchers.IO) {
             val r = try { RiskIndex.compute(snap, at ?: (System.currentTimeMillis() / 1000), at != null) } catch (e: Exception) { return@launch }
             withContext(Dispatchers.Main) { risk = r; riskRev++ }
         }
@@ -165,21 +172,27 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         if (!prefs.getBoolean("mig_bases", false)) {
             File(dir, "bases.json").delete(); File(dir, "bases-all.json").delete(); prefs.edit().putBoolean("mig_bases", true).remove("count_bases").apply()
         }
-        for (l in Catalog.layers) {
-            visible[l.id] = prefs.getBoolean("vis_${l.id}", l.defaultOn)
-            if (l.fetch == null) continue
-            val f = File(dir, "${l.id}.json")
-            if (f.exists()) try {
-                if (l.onList || l.id in Catalog.keep) events[l.id] = eventsOf(l.id, f.readText())
+        for (l in Catalog.layers) visible[l.id] = prefs.getBoolean("vis_${l.id}", l.defaultOn)
+        // gespeicherte Stände im Hintergrund einlesen, damit die Oberfläche sofort da ist
+        viewModelScope.launch {
+            for (l in Catalog.layers) {
+                if (l.fetch == null) continue
+                val f = File(dir, "${l.id}.json")
+                val need = l.onList || l.id in Catalog.keep
+                val (found, list) = withContext(Dispatchers.IO) {
+                    if (!f.exists()) false to null else try { true to (if (need) eventsOf(l.id, f.readText()) else null) } catch (e: Exception) { f.delete(); false to null }
+                }
+                if (!found || rev[l.id] != null) continue
+                if (list != null) events[l.id] = list
                 rev[l.id] = 1
-                val old = prefs.getInt("count_${l.id}", 0)
-                status[l.id] = Status("ok", "", f.lastModified() / 1000, if (events[l.id] != null) events[l.id]!!.size else old)
-            } catch (e: Exception) { f.delete() }
+                status[l.id] = Status("ok", "", f.lastModified() / 1000, list?.size ?: prefs.getInt("count_${l.id}", 0))
+            }
+            refresh(force = false)
+            scheduleRisk()
         }
-        refresh(force = false)
+        viewModelScope.launch(Dispatchers.IO) { try { CountryGeo.all() } catch (e: Exception) { } }
         loadWorld()
         ensureDem()
-        if (visible["risk"] == true) scheduleRisk()
     }
 
     fun setVisible(id: String, on: Boolean) {
@@ -198,6 +211,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     private suspend fun load(l: Layer, force: Boolean) = withContext(Dispatchers.IO) {
         val fetch = l.fetch ?: return@withContext
         val old = status[l.id]
+        if (old?.state == "loading") return@withContext
         val fresh = old != null && old.state == "ok" && rev[l.id] != null && System.currentTimeMillis() / 1000 - old.time < l.ttlMin * 60
         if (fresh && !(force && l.ttlMin < 1440)) return@withContext
         status[l.id] = Status("loading", "", old?.time ?: 0, old?.count ?: 0)

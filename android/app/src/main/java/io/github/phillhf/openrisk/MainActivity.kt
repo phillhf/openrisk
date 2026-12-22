@@ -108,14 +108,14 @@ import org.maplibre.android.style.sources.TileSet
 import org.maplibre.android.style.layers.PropertyFactory
 import org.maplibre.android.style.sources.GeoJsonSource
 
-private val Bg = Color(0xFF0B0F14)
-private val Panel = Color(0xFF131C26)
-private val PanelHi = Color(0xFF1A2633)
-private val Line = Color(0xFF263545)
-private val Muted = Color(0xFF93A4B8)
-private val Text1 = Color(0xFFE8EEF5)
-private val SevColor = mapOf(1 to Color(0xFF60A5FA), 2 to Color(0xFFFBBF24), 3 to Color(0xFFF97316), 4 to Color(0xFFEF4444))
-private val SevName = mapOf(1 to "Gering", 2 to "Mittel", 3 to "Hoch", 4 to "Extrem")
+internal val Bg = Color(0xFF0B0F14)
+internal val Panel = Color(0xFF131C26)
+internal val PanelHi = Color(0xFF1A2633)
+internal val Line = Color(0xFF263545)
+internal val Muted = Color(0xFF93A4B8)
+internal val Text1 = Color(0xFFE8EEF5)
+internal val SevColor = mapOf(1 to Color(0xFF60A5FA), 2 to Color(0xFFFBBF24), 3 to Color(0xFFF97316), 4 to Color(0xFFEF4444))
+internal val SevName = mapOf(1 to "Gering", 2 to "Mittel", 3 to "Hoch", 4 to "Extrem")
 
 private const val STYLE = """{"version":8,"name":"openrisk",
 "glyphs":"https://demotiles.maplibre.org/font/{fontstack}/{range}.pbf",
@@ -151,7 +151,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private fun ago(t: Long): String {
+internal fun ago(t: Long): String {
     if (t <= 0) return ""
     val s = System.currentTimeMillis() / 1000 - t
     return when {
@@ -164,135 +164,7 @@ private fun ago(t: Long): String {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun Screen(model: AppModel) {
-    // Bildschirm bleibt an, solange eine Karte lädt
-    androidx.compose.ui.platform.LocalView.current.keepScreenOn = model.mapProgress >= 0
-    val ctx = LocalContext.current
-    var map by remember { mutableStateOf<MapLibreMap?>(null) }
-    var settings by remember { mutableStateOf(false) }
-    var layersOpen by remember { mutableStateOf(false) }
-    var searchOpen by remember { mutableStateOf(false) }
-    var filterOpen by remember { mutableStateOf(false) }
-    val locate = rememberLocate(model)
-    val sheet = rememberBottomSheetScaffoldState()
-    val list = Catalog.layers.filter { it.onList && model.visible[it.id] == true }
-        .flatMap { model.events[it.id].orEmpty() }.filter { model.passes(it) }.sortedWith(compareByDescending<Ev> { it.sev }.thenByDescending { it.time })
-    val total = Catalog.layers.filter { it.onList }.sumOf { l -> model.events[l.id].orEmpty().count { !it.gone } }
-    val newest = model.status.values.maxOfOrNull { it.time } ?: 0L
-    val done = model.status.values.count { it.state == "ok" || it.state == "error" }
-
-    LaunchedEffect(model.selected) {
-        val e = model.selected ?: return@LaunchedEffect
-        map?.animateCamera(CameraUpdateFactory.newLatLngZoom(LatLng(e.lat, e.lon), if (e.layer == "place") 9.0 else if (e.layer == "me") 8.0 else maxOf(map!!.cameraPosition.zoom, 5.0)), 600)
-    }
-
-    BottomSheetScaffold(
-        scaffoldState = sheet, sheetPeekHeight = 196.dp, containerColor = Bg,
-        sheetContainerColor = Panel, sheetContentColor = Text1, sheetShadowElevation = 16.dp,
-        sheetShape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp),
-        sheetContent = {
-            Column(Modifier.fillMaxWidth().navigationBarsPadding()) {
-                Row(Modifier.padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("${list.size} Ereignisse", fontWeight = FontWeight.Bold, fontSize = 18.sp, modifier = Modifier.weight(1f))
-                    for (s in 1..4) {
-                        Box(Modifier.padding(start = 10.dp).size(9.dp).clip(CircleShape).background(SevColor.getValue(s)))
-                        Text(SevName.getValue(s), color = Muted, fontSize = 11.sp, modifier = Modifier.padding(start = 3.dp))
-                    }
-                }
-                Spacer(Modifier.height(10.dp))
-                HorizontalDivider(color = Line)
-                LazyColumn(Modifier.fillMaxWidth()) {
-                    items(list, key = { it.id }) { e -> EventRow(e) { model.selected = e } }
-                }
-            }
-        },
-    ) { pad ->
-        Box(Modifier.fillMaxSize()) {
-            MapPane(model) { map = it }
-            Column(Modifier.statusBarsPadding().padding(top = 10.dp)) {
-                Surface(Modifier.padding(horizontal = 12.dp).fillMaxWidth(), shape = RoundedCornerShape(28.dp),
-                    color = Panel.copy(alpha = .96f), border = BorderStroke(1.dp, Line), shadowElevation = 6.dp) {
-                    Row(Modifier.padding(start = 20.dp, end = 6.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text("OpenRisk", fontWeight = FontWeight.Bold, fontSize = 17.sp, maxLines = 1)
-                            Text(if (model.refreshing) "Aktualisiere … $done von ${Catalog.layers.count { model.visible[it.id] == true && it.fetch != null }}"
-                                else if (newest > 0) "Stand ${ago(newest)} · $total Meldungen" else "noch keine Daten",
-                                color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                        val angle by rememberInfiniteTransition(label = "spin").animateFloat(0f, 360f,
-                            infiniteRepeatable(tween(900, easing = LinearEasing), RepeatMode.Restart), label = "a")
-                        IconButton(onClick = { searchOpen = true }) { Icon(Icons.Default.Search, "Ort suchen", tint = Text1) }
-                        IconButton(onClick = locate) { Icon(Icons.Default.LocationOn, "Mein Standort", tint = Text1) }
-                        IconButton(onClick = { model.refresh() }) {
-                            Icon(Icons.Default.Refresh, "Aktualisieren", tint = Text1, modifier = if (model.refreshing) Modifier.rotate(angle) else Modifier)
-                        }
-                        IconButton(onClick = { settings = true }) { Icon(Icons.Default.Settings, "Einstellungen", tint = Text1) }
-                    }
-                }
-                Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Surface(Modifier.clip(RoundedCornerShape(18.dp)).clickable { layersOpen = true }, shape = RoundedCornerShape(18.dp), color = Color(0xFF1E3A5F),
-                        border = BorderStroke(1.dp, Color(0xFF4C8DF6)), shadowElevation = 3.dp) {
-                        Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Default.List, "Ebenen", tint = Text1, modifier = Modifier.size(16.dp))
-                            Text("  Ebenen ${Catalog.layers.count { model.visible[it.id] == true }}", fontSize = 13.sp)
-                        }
-                    }
-                    ActionChip(if (model.hours > 0 || model.minSev > 1) "Filter: ${hoursLabel(model.hours)}${if (model.minSev > 1) " · ab ${SevName[model.minSev]}" else ""}" else "Zeitraum", model.hours > 0 || model.minSev > 1) { filterOpen = true }
-                    ActionChip(if (model.at != null) "Rückblick: ${ago(model.at!!)}" else "Rückblick", model.at != null) { model.rewindOpen = true }
-                    ActionChip("Lagebericht", false) { model.briefOpen = true }
-                    for (l in Catalog.layers.filter { it.group == Catalog.RISK_GROUP || it.id == "radiation" }) LayerChip(l, model.events[l.id]?.size ?: model.status[l.id]?.count ?: 0, model.visible[l.id] == true, model.status[l.id]?.state == "error") {
-                        model.setVisible(l.id, model.visible[l.id] != true)
-                    }
-                }
-            }
-            model.selected?.let { e ->
-                Surface(Modifier.align(Alignment.BottomCenter).padding(start = 12.dp, end = 12.dp, bottom = pad.calculateBottomPadding() + 10.dp),
-                    shape = RoundedCornerShape(20.dp), color = PanelHi, border = BorderStroke(1.dp, Line), shadowElevation = 10.dp) {
-                    Column(Modifier.fillMaxWidth().padding(start = 16.dp, top = 12.dp, bottom = 8.dp, end = 6.dp)) {
-                        Row(verticalAlignment = Alignment.Top) {
-                            Box(Modifier.padding(top = 5.dp).size(10.dp).clip(CircleShape).background(SevColor[e.sev] ?: Muted))
-                            Spacer(Modifier.width(10.dp))
-                            Text(e.title, fontWeight = FontWeight.SemiBold, fontSize = 16.sp, modifier = Modifier.weight(1f))
-                            IconButton(onClick = { model.selected = null }, modifier = Modifier.size(32.dp)) { Icon(Icons.Default.Close, "Schließen", tint = Muted) }
-                        }
-                        if (e.text.isNotBlank()) Text(e.text, color = Text1.copy(alpha = .85f), fontSize = 14.sp, modifier = Modifier.padding(start = 20.dp, top = 2.dp, end = 10.dp))
-                        Text(listOf(SevName[e.sev], e.source, ago(e.time)).filterNotNull().filter { it.isNotBlank() }.joinToString(" · "),
-                            color = Muted, fontSize = 12.sp, modifier = Modifier.padding(start = 20.dp, top = 4.dp))
-                        Row {
-                            if (e.url.isNotBlank()) TextButton(onClick = { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(e.url))) },
-                                modifier = Modifier.padding(start = 10.dp)) { Text("Quelle öffnen") }
-                            if (e.layer == "stations" || e.layer == "cityweather" || (e.layer == "radiation" && e.id.startsWith("bfs:"))) TextButton(onClick = { model.historyOf = e }) { Text("Verlauf") }
-                            if (e.layer == "aircraft" || e.layer == "ships") Text(if (Tracks.get(e.id).size >= 2) "Spur der letzten Stunden eingezeichnet" else "Spur: noch keine Bewegung aufgezeichnet", color = Muted, fontSize = 11.sp, modifier = Modifier.align(Alignment.CenterVertically).padding(start = 10.dp))
-                        }
-                    }
-                }
-            }
-        }
-    }
-    if (settings) SettingsSheet(model) { settings = false }
-    if (layersOpen) LayersSheet(model) { layersOpen = false }
-    if (searchOpen) SearchSheet(model) { searchOpen = false }
-    if (filterOpen) FilterSheet(model) { filterOpen = false }
-    if (model.briefOpen) BriefSheet(model) { model.briefOpen = false }
-    model.countryIso?.let { CountrySheet(model, it) { model.countryIso = null } }
-    model.weatherAt?.let { PlaceSheet(model, it) { model.weatherAt = null } }
-    if (model.rewindOpen) RewindSheet(model) { model.rewindOpen = false }
-    model.historyOf?.let { HistorySheet(it) { model.historyOf = null } }
-}
-
-private fun hoursLabel(h: Int) = when (h) { 0 -> "alle"; 1 -> "1 Std"; 6 -> "6 Std"; 24 -> "24 Std"; 48 -> "48 Std"; 168 -> "7 Tage"; else -> "$h Std" }
-
-@Composable
-private fun ActionChip(label: String, on: Boolean, onClick: () -> Unit) {
-    Surface(Modifier.clip(RoundedCornerShape(18.dp)).clickable(onClick = onClick), shape = RoundedCornerShape(18.dp),
-        color = if (on) Color(0xFF1E3A5F) else Panel.copy(alpha = .94f), border = BorderStroke(1.dp, if (on) Color(0xFF4C8DF6) else Line), shadowElevation = 3.dp) {
-        Text(label, fontSize = 13.sp, color = if (on) Text1 else Muted, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun FilterSheet(model: AppModel, close: () -> Unit) {
+internal fun FilterSheet(model: AppModel, close: () -> Unit) {
     ModalBottomSheet(onDismissRequest = close, containerColor = Panel, contentColor = Text1) {
         Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 20.dp).padding(bottom = 24.dp)) {
             Text("Zeitraum & Stufe", fontWeight = FontWeight.Bold, fontSize = 20.sp)
@@ -311,7 +183,7 @@ private fun FilterSheet(model: AppModel, close: () -> Unit) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun BriefSheet(model: AppModel, close: () -> Unit) {
+internal fun BriefSheet(model: AppModel, close: () -> Unit) {
     val ready = Brief.configured(model.prefs)
     ModalBottomSheet(onDismissRequest = close, containerColor = Panel, contentColor = Text1) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).navigationBarsPadding().padding(horizontal = 20.dp).padding(bottom = 24.dp)) {
@@ -329,22 +201,22 @@ private fun BriefSheet(model: AppModel, close: () -> Unit) {
     }
 }
 
-private fun fmtNum(v: Double?, unit: String = ""): String = if (v == null) "–" else when {
+internal fun fmtNum(v: Double?, unit: String = ""): String = if (v == null) "–" else when {
     v >= 1e12 -> "%.2f Bio.".format(v / 1e12); v >= 1e9 -> "%.1f Mrd.".format(v / 1e9); v >= 1e6 -> "%.1f Mio.".format(v / 1e6)
     v >= 1000 -> "%,.0f".format(v); else -> "%.1f".format(v)
 } + unit
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun CountrySheet(model: AppModel, iso: String, close: () -> Unit) {
+internal fun CountrySheet(model: AppModel, iso: String, close: () -> Unit) {
     var info by remember(iso) { mutableStateOf<CountryData.Info?>(null) }
     var failed by remember(iso) { mutableStateOf(false) }
     LaunchedEffect(iso) {
         try { info = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { CountryData.load(iso) } } catch (e: Exception) { failed = true }
     }
     val rank = model.risk.indexOfFirst { it.iso == iso }
-    val mine = model.events.filterKeys { it in RiskIndex.sources }.flatMap { it.value }.filter { CountryGeo.iso(it.lat, it.lon) == iso && it.sev > 0 }
-        .sortedWith(compareByDescending<Ev> { it.sev }.thenByDescending { it.time }).take(8)
+    val mine = remember(iso, model.events.values.toList()) { model.events.filterKeys { it in RiskIndex.sources }.flatMap { it.value }.filter { it.sev > 0 && CountryGeo.iso(it.lat, it.lon) == iso }
+        .sortedWith(compareByDescending<Ev> { it.sev }.thenByDescending { it.time }).take(8) }
     ModalBottomSheet(onDismissRequest = close, containerColor = Panel, contentColor = Text1) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).navigationBarsPadding().padding(horizontal = 20.dp).padding(bottom = 24.dp)) {
             Text(CountryGeo.name(iso), fontWeight = FontWeight.Bold, fontSize = 22.sp)
@@ -373,7 +245,7 @@ private fun CountrySheet(model: AppModel, iso: String, close: () -> Unit) {
 }
 
 @Composable
-private fun Chart(series: History.Series) {
+internal fun Chart(series: History.Series) {
     val pts = series.points
     if (pts.size < 2) { Text("Keine Verlaufsdaten vorhanden.", color = Muted, fontSize = 13.sp); return }
     val lo = pts.minOf { it.second }; val hi = pts.maxOf { it.second }
@@ -403,7 +275,7 @@ private fun Chart(series: History.Series) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun HistorySheet(e: Ev, close: () -> Unit) {
+internal fun HistorySheet(e: Ev, close: () -> Unit) {
     var series by remember(e.id) { mutableStateOf<History.Series?>(null) }
     var failed by remember(e.id) { mutableStateOf(false) }
     LaunchedEffect(e.id) {
@@ -430,7 +302,7 @@ private fun HistorySheet(e: Ev, close: () -> Unit) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun RewindSheet(model: AppModel, close: () -> Unit) {
+internal fun RewindSheet(model: AppModel, close: () -> Unit) {
     var value by remember { mutableStateOf(if (model.at == null) 0f else ((System.currentTimeMillis() / 1000 - model.at!!) / 3600f)) }
     ModalBottomSheet(onDismissRequest = close, containerColor = Panel, contentColor = Text1) {
         Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 20.dp).padding(bottom = 24.dp)) {
@@ -449,13 +321,13 @@ private fun RewindSheet(model: AppModel, close: () -> Unit) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun PlaceSheet(model: AppModel, at: DoubleArray, close: () -> Unit) {
+internal fun PlaceSheet(model: AppModel, at: DoubleArray, close: () -> Unit) {
     val name = model.placeName
     var weather by remember(at) { mutableStateOf<Pair<PointWeather.Now, List<PointWeather.Day>>?>(null) }
     var curve by remember(at) { mutableStateOf<History.Series?>(null) }
     var radon by remember(at) { mutableStateOf<Pair<String, Int>?>(null) }
     var failed by remember(at) { mutableStateOf(false) }
-    val country = CountryGeo.at(at[0], at[1])
+    val country = remember(at) { CountryGeo.at(at[0], at[1]) }
     LaunchedEffect(at) {
         val io = kotlinx.coroutines.Dispatchers.IO
         try { weather = kotlinx.coroutines.withContext(io) { PointWeather.load(at[0], at[1]) } } catch (e: Exception) { failed = true }
@@ -463,10 +335,11 @@ private fun PlaceSheet(model: AppModel, at: DoubleArray, close: () -> Unit) {
         if (country?.iso == "DEU") try { radon = kotlinx.coroutines.withContext(io) { Radon.at(at[0], at[1]) } } catch (e: Exception) { }
     }
     fun nearest(layer: String, maxKm: Double) = model.events[layer].orEmpty().minByOrNull { distKm(at[0], at[1], it.lat, it.lon) }?.takeIf { distKm(at[0], at[1], it.lat, it.lon) <= maxKm }
-    val station = nearest("stations", 80.0)
-    val rad = nearest("radiation", 60.0)
-    val near = Catalog.layers.filter { it.onList }.flatMap { l -> model.events[l.id].orEmpty().filter { !it.gone && it.sev >= 2 && distKm(at[0], at[1], it.lat, it.lon) <= 100 } }
-        .sortedWith(compareByDescending<Ev> { it.sev }.thenByDescending { it.time }).take(6)
+    val data = model.events.values.toList()
+    val station = remember(at, data) { nearest("stations", 80.0) }
+    val rad = remember(at, data) { nearest("radiation", 60.0) }
+    val near = remember(at, data) { Catalog.layers.filter { it.onList }.flatMap { l -> model.events[l.id].orEmpty().filter { !it.gone && it.sev >= 2 && distKm(at[0], at[1], it.lat, it.lon) <= 100 } }
+        .sortedWith(compareByDescending<Ev> { it.sev }.thenByDescending { it.time }).take(6) }
     ModalBottomSheet(onDismissRequest = close, containerColor = Panel, contentColor = Text1) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).navigationBarsPadding().padding(horizontal = 20.dp).padding(bottom = 24.dp)) {
             Text(name.ifBlank { "Ort auf der Karte" }, fontWeight = FontWeight.Bold, fontSize = 22.sp)
@@ -496,220 +369,9 @@ private fun PlaceSheet(model: AppModel, at: DoubleArray, close: () -> Unit) {
     }
 }
 
-@Composable
-private fun LayerChip(l: Layer, count: Int, on: Boolean, error: Boolean, onClick: () -> Unit) {
-    val c = Color(l.color)
-    Surface(Modifier.clip(RoundedCornerShape(18.dp)).clickable(onClick = onClick), shape = RoundedCornerShape(18.dp),
-        color = if (on) c.copy(alpha = .2f).compositeOver(Panel) else Panel.copy(alpha = .94f),
-        border = BorderStroke(1.dp, if (on) c.copy(alpha = .8f) else Line), shadowElevation = 3.dp) {
-        Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(9.dp).clip(CircleShape).background(if (on) c else Muted.copy(alpha = .5f)))
-            Spacer(Modifier.width(7.dp))
-            Text(l.label, fontSize = 13.sp, color = if (on) Text1 else Muted)
-            if (count > 0) Text("  $count", fontSize = 12.sp, color = if (on) c else Muted.copy(alpha = .7f), fontWeight = FontWeight.SemiBold)
-            else if (error) Text("  !", fontSize = 12.sp, color = Color(0xFFFBBF24), fontWeight = FontWeight.Bold)
-        }
-    }
-}
-
-@Composable
-private fun EventRow(e: Ev, onClick: () -> Unit) {
-    Column(Modifier.fillMaxWidth().clickable(onClick = onClick)) {
-        Row(Modifier.padding(horizontal = 20.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.width(4.dp).height(38.dp).clip(RoundedCornerShape(2.dp)).background(SevColor[e.sev] ?: Muted))
-            Spacer(Modifier.width(14.dp))
-            Column(Modifier.weight(1f)) {
-                Text(e.title, maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                Text(listOfNotNull(SevName[e.sev], e.text.ifBlank { null }, e.source).joinToString(" · "), color = Muted, fontSize = 12.sp,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            if (e.time > 0) Text(ago(e.time), color = Muted, fontSize = 11.sp, modifier = Modifier.padding(start = 10.dp))
-        }
-        HorizontalDivider(color = Line.copy(alpha = .6f), modifier = Modifier.padding(start = 38.dp))
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun SettingsSheet(model: AppModel, close: () -> Unit) {
-    val ctx = LocalContext.current
-    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok -> model.enableNotify(ok) }
-    ModalBottomSheet(onDismissRequest = close, containerColor = Panel, contentColor = Text1) {
-        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).navigationBarsPadding().padding(horizontal = 20.dp).padding(bottom = 20.dp)) {
-            Text("Einstellungen", fontWeight = FontWeight.Bold, fontSize = 20.sp)
-            Spacer(Modifier.height(16.dp))
-            Surface(shape = RoundedCornerShape(16.dp), color = PanelHi, border = BorderStroke(1.dp, Line)) {
-                Column(Modifier.fillMaxWidth().padding(16.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text("Warnungen melden", fontWeight = FontWeight.SemiBold)
-                            Text("Neue Meldungen von NINA, KATWARN und MoWaS als Benachrichtigung, auch wenn die App zu ist.", color = Muted, fontSize = 12.sp)
-                        }
-                        Switch(checked = model.notify, onCheckedChange = { on ->
-                            if (on && Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
-                                ask.launch(Manifest.permission.POST_NOTIFICATIONS)
-                            else model.enableNotify(on)
-                        })
-                    }
-                    if (model.notify) {
-                        Text("Melden ab Stufe", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 12.dp, bottom = 6.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            for ((v, t) in listOf(2 to "Mittel", 3 to "Hoch", 4 to "Extrem")) {
-                                FilterChip(selected = model.notifyMin == v, onClick = { model.chooseNotifyMin(v) }, label = { Text(t) })
-                            }
-                        }
-                    }
-                }
-            }
-            Spacer(Modifier.height(14.dp))
-            Surface(shape = RoundedCornerShape(16.dp), color = PanelHi, border = BorderStroke(1.dp, Line)) {
-                Column(Modifier.fillMaxWidth().padding(16.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("Datenquellen", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                        Button(onClick = { model.refresh() }, enabled = !model.refreshing) { Text(if (model.refreshing) "Lädt …" else "Alle aktualisieren") }
-                    }
-                    for (l in Catalog.layers.filter { it.fetch != null && model.visible[it.id] == true }) {
-                        val st = model.status[l.id] ?: Status()
-                        Row(Modifier.padding(top = 10.dp), verticalAlignment = Alignment.Top) {
-                            Box(Modifier.padding(top = 5.dp).size(9.dp).clip(CircleShape).background(Color(l.color)))
-                            Spacer(Modifier.width(10.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(l.label, fontSize = 14.sp)
-                                Text(when (st.state) {
-                                    "ok" -> "${st.count} Einträge · ${ago(st.time)}"
-                                    "loading" -> "lädt …"
-                                    "error" -> "Fehler: ${st.message.take(100)}" + if (st.count > 0) " (letzter Stand ${ago(st.time)})" else ""
-                                    else -> "noch nicht geladen"
-                                }, fontSize = 12.sp, color = if (st.state == "error") Color(0xFFFBBF24) else Muted)
-                            }
-                        }
-                    }
-                }
-            }
-            Spacer(Modifier.height(14.dp))
-            Surface(shape = RoundedCornerShape(16.dp), color = PanelHi, border = BorderStroke(1.dp, Line)) {
-                Column(Modifier.fillMaxWidth().padding(16.dp)) {
-                    var provider by remember { mutableStateOf(model.prefs.getString("ai_provider", "") ?: "") }
-                    var url by remember { mutableStateOf(model.prefs.getString("ai_url", "") ?: "") }
-                    var model2 by remember { mutableStateOf(model.prefs.getString("ai_model", "") ?: "") }
-                    var key by remember { mutableStateOf(model.prefs.getString("ai_key", "") ?: "") }
-                    var ais by remember { mutableStateOf(model.prefs.getString("ais_key", "") ?: "") }
-                    Text("KI-Lagebericht", fontWeight = FontWeight.SemiBold)
-                    Text("Optional. Wähle einen Dienst und trage Adresse, Modell und (falls nötig) deinen Schlüssel ein. Der Schlüssel bleibt auf diesem Gerät.", color = Muted, fontSize = 12.sp)
-                    Row(Modifier.horizontalScroll(rememberScrollState()).padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        for (p in Brief.providers) FilterChip(selected = provider == p[0], onClick = {
-                            provider = p[0]; url = p[2]; model2 = p[3]
-                            model.prefs.edit().putString("ai_provider", p[0]).putString("ai_url", p[2]).putString("ai_model", p[3]).apply()
-                        }, label = { Text(p[1]) })
-                    }
-                    if (provider.isNotBlank()) {
-                        androidx.compose.material3.OutlinedTextField(value = url, onValueChange = { url = it; model.prefs.edit().putString("ai_url", it).apply() }, label = { Text("Adresse") }, singleLine = true, modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
-                        androidx.compose.material3.OutlinedTextField(value = model2, onValueChange = { model2 = it; model.prefs.edit().putString("ai_model", it).apply() }, label = { Text("Modell") }, singleLine = true, modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
-                        if (provider != "ollama") androidx.compose.material3.OutlinedTextField(value = key, onValueChange = { key = it; model.prefs.edit().putString("ai_key", it).apply() }, label = { Text("API-Schlüssel") }, singleLine = true,
-                            visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
-                        TextButton(onClick = { provider = ""; url = ""; model2 = ""; key = ""; model.prefs.edit().remove("ai_provider").remove("ai_url").remove("ai_model").remove("ai_key").apply() }) { Text("Dienst entfernen") }
-                    }
-                    HorizontalDivider(color = Line, modifier = Modifier.padding(vertical = 12.dp))
-                    Text("Militärschiffe (AIS)", fontWeight = FontWeight.SemiBold)
-                    Text("Kostenloser Schlüssel von aisstream.io. Die App hört bei jedem Abruf kurz zu und merkt sich erkannte Militärschiffe – die Ebene füllt sich also nach und nach. Kriegsschiffe schalten AIS im Einsatz oft ab.", color = Muted, fontSize = 12.sp)
-                    androidx.compose.material3.OutlinedTextField(value = ais, onValueChange = { ais = it; model.prefs.edit().putString("ais_key", it.trim()).apply() }, label = { Text("AIS-Schlüssel") }, singleLine = true,
-                        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
-                }
-            }
-            Spacer(Modifier.height(14.dp))
-            Surface(shape = RoundedCornerShape(16.dp), color = PanelHi, border = BorderStroke(1.dp, Line)) {
-                Column(Modifier.fillMaxWidth().padding(16.dp)) {
-                    Text("Offline-Karte", fontWeight = FontWeight.SemiBold)
-                    Text("Die grobe Weltkarte ist immer dabei. Dazu lädst du Länder mit allen Straßen und Häusern; sie funktionieren ohne Netz.", color = Muted, fontSize = 12.sp)
-                    if (model.mapProgress >= 0) {
-                        androidx.compose.material3.LinearProgressIndicator(progress = { model.mapProgress }, modifier = Modifier.fillMaxWidth().padding(top = 10.dp))
-                        Text("Lade ${model.mapBusy} … ${(model.mapProgress * 100).toInt()} % ${model.mapStep}", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
-                        Text("Bitte die App offen lassen. Nach einem Abbruch geht es beim nächsten Antippen weiter.", color = Muted, fontSize = 12.sp)
-                    }
-                    if (model.mapError.isNotBlank()) Text("Fehler: ${model.mapError}", color = Color(0xFFFBBF24), fontSize = 12.sp)
-                    if (!model.mapFile.exists() && model.mapProgress < 0) androidx.compose.material3.TextButton(onClick = { model.loadWorld() }) { Text("Weltkarte laden (15 MB)") }
-
-                    Text("Deutschland", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 14.dp))
-                    for ((code, name, size) in STATES) {
-                        Row(Modifier.fillMaxWidth().clickable { model.toggleState(code) }, verticalAlignment = Alignment.CenterVertically) {
-                            androidx.compose.material3.Checkbox(checked = code in model.states, onCheckedChange = { model.toggleState(code) })
-                            Text("$name ($size)", fontSize = 14.sp)
-                        }
-                    }
-
-                    Text("Andere Länder", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 14.dp))
-                    for (iso in model.countries) {
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            val name = model.allCountries.firstOrNull { it.first == iso }?.second ?: iso
-                            Text("$name (%.2f GB)".format(model.countryFile(iso).length() / 1e9), fontSize = 14.sp, modifier = Modifier.weight(1f))
-                            androidx.compose.material3.TextButton(onClick = { model.removeCountry(iso) }) { Text("Löschen") }
-                        }
-                    }
-                    var pick by remember { mutableStateOf(false) }
-                    androidx.compose.material3.OutlinedButton(onClick = { pick = true }, enabled = model.mapProgress < 0) { Text("Land hinzufügen") }
-                    if (pick) CountryDialog(model) { pick = false }
-                }
-            }
-            Text("OpenRisk ${ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName} · quelloffen auf github.com/phillhf/openrisk",
-                color = Muted, fontSize = 11.sp, modifier = Modifier.padding(top = 16.dp))
-        }
-    }
-}
-
-@Composable
-private fun CountryDialog(model: AppModel, close: () -> Unit) {
-    var query by remember { mutableStateOf("") }
-    androidx.compose.material3.AlertDialog(
-        onDismissRequest = close,
-        confirmButton = { androidx.compose.material3.TextButton(onClick = close) { Text("Abbrechen") } },
-        title = { Text("Land hinzufügen") },
-        text = {
-            Column {
-                androidx.compose.material3.OutlinedTextField(value = query, onValueChange = { query = it }, label = { Text("Suchen") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                androidx.compose.foundation.lazy.LazyColumn(Modifier.fillMaxWidth().height(360.dp)) {
-                    val found = model.allCountries.filter { it.first !in model.countries && it.second.contains(query.trim(), ignoreCase = true) }
-                    items(found.size) { i ->
-                        Text(found[i].second, fontSize = 15.sp, modifier = Modifier.fillMaxWidth().clickable { model.addCountry(found[i].first); close() }.padding(vertical = 12.dp))
-                    }
-                }
-            }
-        },
-    )
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun LayersSheet(model: AppModel, close: () -> Unit) {
-    ModalBottomSheet(onDismissRequest = close, containerColor = Panel, contentColor = Text1) {
-        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).navigationBarsPadding().padding(horizontal = 20.dp).padding(bottom = 20.dp)) {
-            Text("Ebenen", fontWeight = FontWeight.Bold, fontSize = 20.sp)
-            for (g in Catalog.groups) {
-                Text(g.uppercase(), color = Muted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 18.dp, bottom = 4.dp))
-                for (l in Catalog.layers.filter { it.group == g }) {
-                    val st = model.status[l.id]
-                    Row(Modifier.fillMaxWidth().clickable { model.setVisible(l.id, model.visible[l.id] != true) }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.size(11.dp).clip(CircleShape).background(Color(l.color)))
-                        Spacer(Modifier.width(12.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(l.label, fontSize = 15.sp)
-                            if (model.visible[l.id] == true && l.fetch != null) Text(when (st?.state) {
-                                "loading" -> "lädt …"
-                                "error" -> "Fehler: ${st.message.take(60)}"
-                                "ok" -> (if (st.count > 0) "${st.count} Einträge · " else "") + ago(st.time)
-                                else -> ""
-                            }, fontSize = 12.sp, color = if (st?.state == "error") Color(0xFFFBBF24) else Muted)
-                        }
-                        Switch(checked = model.visible[l.id] == true, onCheckedChange = { model.setVisible(l.id, it) })
-                    }
-                }
-            }
-        }
-    }
-}
-
 private val EMPTY = "{\"type\":\"FeatureCollection\",\"features\":[]}"
 
-private fun layerIds(l: Layer): List<String> = when {
+internal fun layerIds(l: Layer): List<String> = when {
     l.render == Render.RASTER -> listOf("lyr-${l.id}")
     l.render == Render.TERRAIN -> listOf("lyr-terrain", "lyr-terrain-c", "lyr-terrain-l")
     l.id == "cables" -> listOf("lyr-cables", "lyr-cables-p")
@@ -720,7 +382,7 @@ private fun layerIds(l: Layer): List<String> = when {
     else -> listOf("lyr-${l.id}")
 }
 
-private fun styleJson(ctx: android.content.Context, model: AppModel): String {
+internal fun styleJson(ctx: android.content.Context, model: AppModel): String {
     val asset = org.json.JSONObject(ctx.assets.open("style-basemap.json").bufferedReader().use { it.readText() })
     val hasWorld = model.mapFile.exists()
     val regions = buildList {
@@ -747,7 +409,7 @@ private fun styleJson(ctx: android.content.Context, model: AppModel): String {
     return withDem(style).toString()
 }
 
-private fun placeLabel(map: MapLibreMap, ll: LatLng): String {
+internal fun placeLabel(map: MapLibreMap, ll: LatLng): String {
     val pt = map.projection.toScreenLocation(ll)
     val box = android.graphics.RectF(pt.x - 40, pt.y - 40, pt.x + 40, pt.y + 40)
     val kinds = setOf("locality", "neighbourhood", "macrohood", "region", "county")
@@ -758,24 +420,24 @@ private fun placeLabel(map: MapLibreMap, ll: LatLng): String {
     return ""
 }
 
-private fun withDem(o: org.json.JSONObject): org.json.JSONObject {
+internal fun withDem(o: org.json.JSONObject): org.json.JSONObject {
     o.getJSONObject("sources").put("src-dem", org.json.JSONObject().put("type", "raster-dem").put("tiles", org.json.JSONArray().put("http://127.0.0.1:${Dem.port}/{z}/{x}/{y}.png"))
         .put("tileSize", 256).put("maxzoom", Dem.MAX_Z).put("encoding", "terrarium"))
     return o
 }
 
-private fun nuclearColor(): Expression = Expression.match(Expression.get("status"), Expression.color(android.graphics.Color.parseColor("#475569")),
+internal fun nuclearColor(): Expression = Expression.match(Expression.get("status"), Expression.color(android.graphics.Color.parseColor("#475569")),
     Expression.stop("operational", Expression.color(android.graphics.Color.parseColor("#facc15"))), Expression.stop("suspended", Expression.color(android.graphics.Color.parseColor("#60a5fa"))),
     Expression.stop("construction", Expression.color(android.graphics.Color.parseColor("#fb923c"))), Expression.stop("planned", Expression.color(android.graphics.Color.parseColor("#c084fc"))),
     Expression.stop("shutdown", Expression.color(android.graphics.Color.parseColor("#64748b"))))
 
-private fun riskFill(list: List<Risk>): Expression {
+internal fun riskFill(list: List<Risk>): Expression {
     val clear = Expression.color(android.graphics.Color.TRANSPARENT)
     val stops = list.filter { it.score >= 3 }.map { Expression.stop(it.iso, Expression.color(RiskIndex.color(it.score))) }
     return if (stops.isEmpty()) clear else Expression.match(Expression.get("iso"), clear, *stops.toTypedArray())
 }
 
-private fun arrowBitmap(): android.graphics.Bitmap {
+internal fun arrowBitmap(): android.graphics.Bitmap {
     val b = android.graphics.Bitmap.createBitmap(48, 48, android.graphics.Bitmap.Config.ARGB_8888)
     val c = android.graphics.Canvas(b)
     val p = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.WHITE }
@@ -784,7 +446,7 @@ private fun arrowBitmap(): android.graphics.Bitmap {
     return b
 }
 
-private fun addOverlays(style: Style) {
+internal fun addOverlays(style: Style) {
     fun cl(v: Int) = String.format("#%06X", 0xFFFFFF and v)
     val order = listOf(Render.RASTER, Render.FILL, Render.LINE, Render.CIRCLE, Render.ARROW)
     style.addImage("arrow", arrowBitmap(), true)
@@ -820,18 +482,19 @@ private fun addOverlays(style: Style) {
                 style.addLayer(line)
             }
             Render.CIRCLE -> {
-                style.addSource(if (l.cluster) GeoJsonSource("src-${l.id}", EMPTY, GeoJsonOptions().withCluster(true).withClusterMaxZoom(8).withClusterRadius(48)) else GeoJsonSource("src-${l.id}", EMPTY))
-                val radius = Expression.interpolate(Expression.linear(), Expression.get("sev"), Expression.stop(1, if (l.small) 3f else 5f), Expression.stop(4, if (l.small) 6f else 11f))
+                style.addSource(if (l.cluster) GeoJsonSource("src-${l.id}", EMPTY, GeoJsonOptions().withCluster(true).withClusterMaxZoom(8).withClusterRadius(70)) else GeoJsonSource("src-${l.id}", EMPTY))
+                fun bySev(f: Float) = Expression.interpolate(Expression.linear(), Expression.get("sev"), Expression.stop(1, f * if (l.small) 3f else 5f), Expression.stop(4, f * if (l.small) 6f else 10f))
+                val radius = Expression.interpolate(Expression.linear(), Expression.zoom(), Expression.stop(3, bySev(0.65f)), Expression.stop(8, bySev(1f)))
                 val dot = CircleLayer("lyr-${l.id}", "src-${l.id}").withProperties(PropertyFactory.circleColor(if (l.id == "nuclear") nuclearColor() else Expression.color(l.color)), PropertyFactory.circleOpacity(0.9f),
-                    PropertyFactory.circleStrokeColor("#ffffff"), PropertyFactory.circleStrokeWidth(if (l.small) 0.5f else 1f), PropertyFactory.circleRadius(radius))
+                    PropertyFactory.circleStrokeColor("#ffffff"), PropertyFactory.circleStrokeWidth(if (l.small) 0f else 1f), PropertyFactory.circleRadius(radius))
                 if (l.cluster) {
                     dot.setFilter(Expression.not(Expression.has("point_count")))
                     style.addLayer(CircleLayer("lyr-${l.id}-c", "src-${l.id}").withFilter(Expression.has("point_count")).withProperties(
-                        PropertyFactory.circleColor(l.color), PropertyFactory.circleOpacity(0.85f), PropertyFactory.circleStrokeColor("#ffffff"), PropertyFactory.circleStrokeWidth(1f),
-                        PropertyFactory.circleRadius(Expression.step(Expression.get("point_count"), Expression.literal(13), Expression.stop(100, 17), Expression.stop(1000, 22)))))
+                        PropertyFactory.circleColor(l.color), PropertyFactory.circleOpacity(0.8f), PropertyFactory.circleStrokeColor("#0b0f14"), PropertyFactory.circleStrokeWidth(1f),
+                        PropertyFactory.circleRadius(Expression.step(Expression.get("point_count"), Expression.literal(10), Expression.stop(100, 13), Expression.stop(1000, 17)))))
                     style.addLayer(SymbolLayer("lyr-${l.id}-n", "src-${l.id}").withFilter(Expression.has("point_count")).withProperties(
                         PropertyFactory.textField(Expression.toString(Expression.get("point_count"))), PropertyFactory.textFont(arrayOf("Noto Sans Medium")),
-                        PropertyFactory.textSize(12f), PropertyFactory.textColor("#0b0f14"), PropertyFactory.textAllowOverlap(true)))
+                        PropertyFactory.textSize(11f), PropertyFactory.textColor("#0b0f14"), PropertyFactory.textAllowOverlap(true)))
                 }
                 style.addLayer(dot)
                 if (l.labelZoom > 0f) style.addLayer(SymbolLayer("lyr-${l.id}-t", "src-${l.id}").withFilter(Expression.all(Expression.has("lbl"), Expression.not(Expression.has("point_count")))).withProperties(
@@ -865,7 +528,7 @@ private fun addOverlays(style: Style) {
 }
 
 @Composable
-private fun MapPane(model: AppModel, onMap: (MapLibreMap) -> Unit) {
+internal fun MapPane(model: AppModel, onMap: (MapLibreMap) -> Unit) {
     val ctx = LocalContext.current
     val owner = LocalLifecycleOwner.current
     val view = remember { MapView(ctx) }
@@ -890,6 +553,7 @@ private fun MapPane(model: AppModel, onMap: (MapLibreMap) -> Unit) {
     val loaded = remember { mutableMapOf<String, Int>() }
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     val contourUpdate = remember { arrayOfNulls<() -> Unit>(1) }
+    val bottom = with(androidx.compose.ui.platform.LocalDensity.current) { (PEEK + 36.dp).roundToPx() }
     LaunchedEffect(view, model.mapVersion) {
         view.getMapAsync { map ->
             if (first) {
@@ -898,6 +562,7 @@ private fun MapPane(model: AppModel, onMap: (MapLibreMap) -> Unit) {
                 map.uiSettings.isCompassEnabled = false
                 map.uiSettings.isAttributionEnabled = true
                 map.uiSettings.setLogoEnabled(false)
+                map.uiSettings.setAttributionMargins(16, 0, 0, bottom)
                 map.cameraPosition = model.testCam?.let { CameraPosition.Builder().target(LatLng(it[0], it[1])).zoom(it[2]).build() } ?: CameraPosition.Builder().target(LatLng(48.0, 12.0)).zoom(3.4).build()
                 map.setMinZoomPreference(1.5)
                 map.addOnMapClickListener { ll ->
@@ -940,26 +605,41 @@ private fun MapPane(model: AppModel, onMap: (MapLibreMap) -> Unit) {
                 map.addOnMapLongClickListener { ll -> model.placeName = placeLabel(map, ll); model.weatherAt = doubleArrayOf(ll.latitude, ll.longitude); true }
                 onMap(map)
             }
-            org.maplibre.android.offline.OfflineManager.getInstance(ctx).clearAmbientCache(object : org.maplibre.android.offline.OfflineManager.FileSourceCallback {
+            // nur nach einem Kartenwechsel verwerfen – beim Start bleibt der Kachelspeicher erhalten
+            if (styled > 0) org.maplibre.android.offline.OfflineManager.getInstance(ctx).clearAmbientCache(object : org.maplibre.android.offline.OfflineManager.FileSourceCallback {
                 override fun onSuccess() {}
                 override fun onError(message: String) {}
             })
-            map.setStyle(Style.Builder().fromJson(styleJson(ctx, model))) { style ->
-                addOverlays(style)
-                loaded.clear()
-                ready = map
-                styled++
+            scope.launch {
+                val json = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { styleJson(ctx, model) }
+                map.setStyle(Style.Builder().fromJson(json)) { style ->
+                    addOverlays(style)
+                    loaded.clear()
+                    ready = map
+                    styled++
+                }
             }
         }
     }
-    // Daten und Sichtbarkeit in die Karte schreiben, sobald sie sich ändern
+    // Daten, Filter, Auswahl in die Karte schreiben – jeweils nur, wenn sich genau das ändert
     ready?.let { map ->
         val sel = model.selected
         val snapshot = Catalog.layers.associate { it.id to model.rev[it.id] }
         val vis = Catalog.layers.associate { it.id to (model.visible[it.id] == true) }
-        LaunchedEffect(snapshot, vis, sel, styled, model.riskRev, model.hours, model.minSev, model.at) {
+        LaunchedEffect(snapshot, vis, styled) {
             map.getStyle { style ->
-                (style.getLayer("lyr-risk") as? FillLayer)?.setProperties(PropertyFactory.fillColor(riskFill(model.risk)))
+                for (l in Catalog.layers) {
+                    // ausgeschaltete Ebenen werden gar nicht erst in die Karte geladen (spart Speicher und Rechenzeit)
+                    if (l.fetch != null && vis[l.id] == true && snapshot[l.id] != null && loaded[l.id] != snapshot[l.id]) {
+                        style.getSourceAs<GeoJsonSource>("src-${l.id}")?.setUri(java.net.URI("file://" + model.file(l.id).absolutePath))
+                        loaded[l.id] = snapshot[l.id]!!
+                    }
+                    for (id in layerIds(l)) style.getLayer(id)?.setProperties(PropertyFactory.visibility(if (vis[l.id] == true) "visible" else "none"))
+                }
+            }
+        }
+        LaunchedEffect(styled, model.hours, model.minSev, model.at) {
+            map.getStyle { style ->
                 val back = model.at
                 val cutoff = if (model.hours > 0) System.currentTimeMillis() / 1000 - model.hours * 3600L else 0L
                 val tm = Expression.coalesce(Expression.toNumber(Expression.get("tm")), Expression.literal(0))
@@ -971,24 +651,24 @@ private fun MapPane(model: AppModel, onMap: (MapLibreMap) -> Unit) {
                 for (l in Catalog.layers.filter { it.onList }) for (id in layerIds(l)) when (val ly = style.getLayer(id)) {
                     is CircleLayer -> ly.setFilter(filt); is FillLayer -> ly.setFilter(filt); is LineLayer -> ly.setFilter(filt); else -> {}
                 }
-                for (l in Catalog.layers) {
-                    if (l.fetch != null && snapshot[l.id] != null && loaded[l.id] != snapshot[l.id]) {
-                        style.getSourceAs<GeoJsonSource>("src-${l.id}")?.setUri(java.net.URI("file://" + model.file(l.id).absolutePath))
-                        loaded[l.id] = snapshot[l.id]!!
-                    }
-                    for (id in layerIds(l)) style.getLayer(id)?.setProperties(PropertyFactory.visibility(if (vis[l.id] == true) "visible" else "none"))
-                }
-                style.getSourceAs<GeoJsonSource>("src-sel")?.setGeoJson(if (sel == null) EMPTY else collection(listOf(sel)))
-                style.getSourceAs<GeoJsonSource>("src-track")?.setGeoJson(if (sel != null && (sel.layer == "aircraft" || sel.layer == "ships")) Tracks.geojson(sel.id) else EMPTY)
-                contourUpdate[0]?.invoke()
             }
         }
+        LaunchedEffect(styled, model.riskRev) {
+            map.getStyle { style -> (style.getLayer("lyr-risk") as? FillLayer)?.setProperties(PropertyFactory.fillColor(riskFill(model.risk))) }
+        }
+        LaunchedEffect(sel, styled) {
+            map.getStyle { style ->
+                style.getSourceAs<GeoJsonSource>("src-sel")?.setGeoJson(if (sel == null) EMPTY else collection(listOf(sel)))
+                style.getSourceAs<GeoJsonSource>("src-track")?.setGeoJson(if (sel != null && (sel.layer == "aircraft" || sel.layer == "ships")) Tracks.geojson(sel.id) else EMPTY)
+            }
+        }
+        LaunchedEffect(vis["terrain"], styled) { contourUpdate[0]?.invoke() }
     }
     AndroidView(factory = { view }, modifier = Modifier.fillMaxSize())
 }
 
 @Composable
-private fun rememberLocate(model: AppModel): () -> Unit {
+internal fun rememberLocate(model: AppModel): () -> Unit {
     val ctx = LocalContext.current
     fun go() {
         val lm = ctx.getSystemService(android.content.Context.LOCATION_SERVICE) as android.location.LocationManager
@@ -1011,7 +691,7 @@ private fun rememberLocate(model: AppModel): () -> Unit {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SearchSheet(model: AppModel, close: () -> Unit) {
+internal fun SearchSheet(model: AppModel, close: () -> Unit) {
     var text by remember { mutableStateOf("") }
     var hits by remember { mutableStateOf<List<PlaceSearch.Hit>>(emptyList()) }
     var have by remember { mutableStateOf(PlaceSearch.ready()) }
