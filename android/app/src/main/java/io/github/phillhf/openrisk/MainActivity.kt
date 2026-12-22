@@ -144,7 +144,7 @@ class MainActivity : ComponentActivity() {
         }
         if (intent.getBooleanExtra("all", false)) Catalog.layers.filter { it.render != Render.RASTER }.forEach { model.setVisible(it.id, true) }
         setContent {
-            MaterialTheme(colorScheme = darkColorScheme(background = Bg, surface = Panel, primary = Color(0xFF4C8DF6), onSurface = Text1)) {
+            MaterialTheme(colorScheme = darkColorScheme(background = Bg, surface = Panel, primary = Color(0xFF4C8DF6), onPrimary = Color.White, onSurface = Text1)) {
                 Screen(model)
             }
         }
@@ -469,7 +469,7 @@ internal fun addOverlays(style: Style) {
                 }
                 style.addLayer(FillLayer("lyr-${l.id}", "src-${l.id}").withProperties(PropertyFactory.fillColor(fill), PropertyFactory.fillOpacity(if (l.id == "risk") 0.5f else 0.38f)))
                 style.addLayer(LineLayer("lyr-${l.id}-o", "src-${l.id}").withProperties(PropertyFactory.lineColor(if (l.colorProp != null) Expression.toColor(Expression.get(l.colorProp!!)) else Expression.color(l.color)),
-                    PropertyFactory.lineWidth(if (l.id == "radon") 0.2f else 1f), PropertyFactory.lineOpacity(0.8f)))
+                    PropertyFactory.lineWidth(if (l.id == "radon") Expression.literal(0.2f) else Expression.interpolate(Expression.linear(), Expression.zoom(), Expression.stop(4, 0.2f), Expression.stop(9, 1f))), PropertyFactory.lineOpacity(0.8f)))
             }
             Render.LINE -> {
                 style.addSource(GeoJsonSource("src-${l.id}", EMPTY))

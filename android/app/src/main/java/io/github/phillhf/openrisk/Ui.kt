@@ -153,7 +153,7 @@ private fun EventList(model: AppModel) {
             var above = 0
             val sums = IntArray(5)
             for (s in 4 downTo 1) { above += counts[s]; sums[s] = above }
-            for (s in listOf(2, 3, 4)) SevChip(if (s == 4) "Extrem" else "ab ${SevName[s]}", SevColor[s], sums[s], model.minSev == s) {
+            for (s in listOf(2, 3, 4)) SevChip(if (s == 4) "Extrem" else "${SevName[s]}+", SevColor[s], sums[s], model.minSev == s) {
                 model.setFilter(model.hours, if (model.minSev == s) 1 else s)
             }
         }
@@ -167,11 +167,11 @@ private fun EventList(model: AppModel) {
 
 @Composable
 private fun SevChip(label: String, color: Color?, count: Int, on: Boolean, onClick: () -> Unit) {
-    Row(Modifier.clip(CircleShape).background(if (on) AccentBg else PanelHi).clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 7.dp),
+    Row(Modifier.clip(CircleShape).background(if (on) AccentBg else PanelHi).clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically) {
         if (color != null) Box(Modifier.padding(end = 6.dp).size(8.dp).clip(CircleShape).background(color))
         Text(label, fontSize = 13.sp, color = if (on) Text1 else Muted)
-        Text("  $count", fontSize = 12.sp, color = if (on) Text1 else Muted, fontWeight = FontWeight.SemiBold)
+        Text(" $count", fontSize = 12.sp, color = if (on) Text1 else Muted, fontWeight = FontWeight.SemiBold)
     }
 }
 
